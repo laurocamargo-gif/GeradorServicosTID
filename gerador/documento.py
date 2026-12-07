@@ -16,6 +16,24 @@ _RGB = lambda h: RGBColor.from_string(h)
 
 
 # ---------------------------------------------------------------- figuras
+def localizar_tela(pasta_telas: Path, nome: str | None) -> Path | None:
+    """Acha a imagem citada pela IA mesmo que ela venha com caminho ("telas_grade/tela_00120.png"),
+    rótulo ("Imagem: …"), outra caixa de letras ou sem extensão."""
+    if not nome:
+        return None
+    base = str(nome).replace("\\", "/").split("/")[-1].strip().strip('"\'')
+    base = base.split(":")[-1].strip()
+    candidatos = [base, base + ".png"] if not base.lower().endswith(".png") else [base]
+    for c in candidatos:
+        if (pasta_telas / c).exists():
+            return pasta_telas / c
+    existentes = {p.name.lower(): p for p in pasta_telas.glob("*.png")} if pasta_telas.exists() else {}
+    for c in candidatos:
+        if c.lower() in existentes:
+            return existentes[c.lower()]
+    return None
+
+
 def montar_figura(tela: Path, figura: dict, destino: Path) -> Path:
     """Recorta a tela e contorna as regiões de destaque em vermelho TID."""
     im = Image.open(tela).convert("RGB")
@@ -236,7 +254,8 @@ def _mmss(t: float) -> str:
     return f"{int(t // 60)}:{int(t % 60):02d}"
 
 
-def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, destino: Path) -> Path:
+def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, destino: Path,
+          avisos: list | None = None) -> Path:
     pasta_figuras.mkdir(parents=True, exist_ok=True)
     tempos = {t["arquivo"]: t["tempo"] for t in info_video.get("telas", [])}
     doc = _Doc()
@@ -259,6 +278,8 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
         ["Solicitante", an["abertura"]["solicitante"]],
         ["Origem", (f"Chamado {info_video.get('numero') or ''} ({info_video.get('nome_arquivo', '')})"
                     if info_video.get("tipo") == "chamado" else
+                    f"Documento {info_video.get('nome_arquivo', '')}"
+                    if info_video.get("tipo") == "documento" else
                     f"Vídeo explicativo ({_mmss(info_video.get('duracao', 0))}) — {info_video.get('nome_video', '')}")],
         ["Data", date.today().strftime("%d/%m/%Y")],
         ["Status", "Rascunho — com pontos em aberto" if pend else "Pronto para revisão"],
@@ -285,10 +306,13 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
         r = p.add_run(f"Passo {i} — "); r.bold = True; r.font.color.rgb = _RGB(marca.VERMELHO)
         p.add_run(passo["texto"])
         fig = passo.get("figura")
-        if fig and (pasta_telas / fig["tela"]).exists():
+        tela = localizar_tela(pasta_telas, fig.get("tela")) if fig else None
+        if fig and tela is None and avisos is not None:
+            avisos.append(f"Figura do passo {i} não encontrada: {fig.get('tela')!r}")
+        if tela is not None:
             nfig += 1
-            arq = montar_figura(pasta_telas / fig["tela"], fig, pasta_figuras / f"figura_{nfig:02d}.png")
-            t = tempos.get(fig["tela"])
+            arq = montar_figura(tela, fig, pasta_figuras / f"figura_{nfig:02d}.png")
+            t = tempos.get(tela.name)
             sufixo = f" (vídeo {_mmss(t)})" if t is not None else ""
             doc.figura(arq, f"Figura {nfig} – {fig['legenda']}{sufixo}")
 

@@ -5,7 +5,7 @@ Pode ser interrompido a qualquer momento: ao rodar de novo, pula o que já foi c
 from pathlib import Path
 from typing import Callable
 
-from . import chamado, documento, download, transcricao, video
+from . import chamado, documento, download, fonte_documento, transcricao, video
 from .config import Config
 from .ia import criar_provedor
 from .ia import esquema, prompts
@@ -67,9 +67,33 @@ class Pipeline:
         self.p.gravar_json("video.json", info)
         self.p.concluir("telas")
 
+    def ler_documento(self):
+        self.aviso("Lendo o documento…", None)
+        dados = fonte_documento.extrair(self.p.documento_fonte, None)
+        self.p.gravar_json("documento.json", dados)
+        (self.p.pasta / "documento.txt").write_text(fonte_documento.como_texto(dados), encoding="utf-8")
+        self.p.concluir("transcrito")
+
+    def extrair_imagens_documento(self):
+        from PIL import Image
+        self.aviso("Separando as imagens do documento…", None)
+        dados = fonte_documento.extrair(self.p.documento_fonte, self.p.sub("telas"))
+        for im in dados["imagens"]:
+            with Image.open(self.p.pasta / "telas" / im["arquivo"]) as pil:
+                video.grade(pil).save(self.p.sub("telas_grade") / im["arquivo"])
+        info = {"tipo": "documento", "nome_arquivo": self.p.documento_fonte.name,
+                "telas": [{**im, "tempo": None} for im in dados["imagens"]]}
+        self.p.gravar_json("video.json", info)
+        if dados.get("imagens_ignoradas"):
+            self.p.registrar(f"Aviso: {dados['imagens_ignoradas']} imagem(ns) do documento ignorada(s) "
+                             "(repetidas, muito pequenas ou em formato não suportado, como EMF/WMF)")
+        self.p.concluir("telas")
+
     def transcrever(self):
         if self.p.tipo == "chamado":
             return self.ler_chamado()
+        if self.p.tipo == "documento":
+            return self.ler_documento()
         self.aviso("Extraindo o áudio do vídeo…", None)
         audio = video.extrair_audio(self.cfg.ffmpeg(), self.p.video, self.p.pasta / "audio.pcm")
         self._checar()
@@ -87,6 +111,8 @@ class Pipeline:
     def extrair_telas(self):
         if self.p.tipo == "chamado":
             return self.extrair_imagens_chamado()
+        if self.p.tipo == "documento":
+            return self.extrair_imagens_documento()
         ff = self.cfg.ffmpeg()
         self.aviso("Identificando as mudanças de tela…", None)
         momentos = video.selecionar_momentos(ff, self.p.video)
@@ -106,9 +132,16 @@ class Pipeline:
             dados = self.p.ler_json("chamado.json")
             prompt = prompts.analise_chamado(self.p.nome, self.p.dados.get("solicitante", ""), dados["numero"],
                                              chamado.como_texto(dados), info["telas"], dados.get("campos"),
-                                             sugestoes=bool(self.p.dados.get("chamado_sugestoes")))
+                                             sugestoes=self.p.sugestoes_ia)
             self.aviso("O Claude está lendo o chamado e as imagens anexadas. "
                        "Isso costuma levar de 2 a 5 minutos…", None)
+        elif self.p.tipo == "documento":
+            dados = self.p.ler_json("documento.json")
+            prompt = prompts.analise_documento(self.p.nome, self.p.dados.get("solicitante", ""),
+                                               dados["nome_arquivo"], fonte_documento.como_texto(dados),
+                                               info["telas"], dados.get("campos"), sugestoes=self.p.sugestoes_ia,
+                                               digitalizado=bool(dados.get("digitalizado")))
+            self.aviso("O Claude está lendo o documento e as imagens. Isso costuma levar de 2 a 5 minutos…", None)
         else:
             segs = self.p.ler_json("transcricao.json")
             prompt = prompts.analise_inicial(self.p.nome, self.p.dados.get("solicitante", ""),
@@ -117,8 +150,8 @@ class Pipeline:
                        "Isso costuma levar de 2 a 6 minutos…", None)
         an = self.ia.gerar_json(prompt, esquema.ANALISE, self.p.pasta, self.p.pasta / "ia" / "analise_inicial.log")
         self._ajustar(an)
-        if self.p.tipo == "chamado" and not self.p.dados.get("chamado_sugestoes"):
-            an["perguntas"] = []        # modo fiel: sem perguntas, o documento sai direto do chamado
+        if self.p.tipo in ("chamado", "documento") and not self.p.sugestoes_ia:
+            an["perguntas"] = []        # modo fiel: sem perguntas, a especificação sai direto da fonte
         self.p.gravar_json("ia/analise_inicial.json", an)
         self.p.concluir("analisado")
         if not an.get("perguntas"):
@@ -143,7 +176,8 @@ class Pipeline:
                  for q in an["perguntas"]]
         self.aviso("O Claude está incorporando as respostas na especificação…", None)
         final = self.ia.gerar_json(prompts.analise_final(an, lista, self.p.dados.get("solicitante", ""),
-                                                         fonte_chamado=self.p.tipo == "chamado"),
+                                                         fonte_chamado=self.p.tipo == "chamado",
+                                                         fonte_documento=self.p.tipo == "documento"),
                                    esquema.ANALISE, self.p.pasta, self.p.pasta / "ia" / "analise_final.log")
         self._ajustar(final)
         final["perguntas"] = []
@@ -156,8 +190,11 @@ class Pipeline:
         saida = self.p.sub("saida")
         (saida / "abertura.txt").write_text(documento.texto_abertura(an["abertura"]), encoding="utf-8")
         nome = "".join(ch for ch in f"Especificacao - {an['titulo']}" if ch not in '<>:"/\\|?*')[:100]
+        avisos: list[str] = []
         arq = documento.gerar(an, self.p.pasta / "telas", self.p.pasta / "figuras",
-                              self.p.ler_json("video.json"), saida / f"{nome}.docx")
+                              self.p.ler_json("video.json"), saida / f"{nome}.docx", avisos)
+        for a in avisos:
+            self.p.registrar(f"Aviso: {a}")
         self.p.dados["documento"] = str(arq.relative_to(self.p.pasta))
         self.p.concluir("documento")
 
@@ -175,9 +212,9 @@ class Pipeline:
     def _ajustar(self, an: dict):
         an.update(self._limpar(an))
         ab = an["abertura"]
-        if self.p.tipo == "chamado":
-            # Fidelidade: o rascunho de abertura escrito no chamado entra literalmente.
-            campos = (self.p.ler_json("chamado.json") or {}).get("campos", {})
+        if self.p.tipo in ("chamado", "documento"):
+            # Fidelidade: o rascunho de abertura escrito na fonte entra literalmente.
+            campos = (self.p.ler_json(f"{self.p.tipo}.json") or {}).get("campos", {})
             for chave in ("proposito", "caminho", "descricao", "solicitante", "tem_anexo"):
                 if campos.get(chave):
                     ab[chave] = campos[chave]

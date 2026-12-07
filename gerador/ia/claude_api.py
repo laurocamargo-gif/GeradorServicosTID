@@ -61,17 +61,35 @@ def _imagem_base64(arq: Path) -> tuple[str, str]:
 
 
 def normalizar_endpoint(valor: str) -> dict:
-    """Aceita o nome do recurso ('meu-recurso') ou o endereço copiado do portal
-    ('https://meu-recurso.services.ai.azure.com/anthropic/v1/messages')."""
+    """Aceita o nome do recurso ('meu-recurso') ou qualquer endereço do recurso copiado do portal:
+    o do modelo ('https://meu-recurso.services.ai.azure.com/anthropic/v1/messages'), o do projeto
+    ('https://meu-recurso.services.ai.azure.com/api/projects/meu-projeto') ou o dos serviços
+    cognitivos ('https://meu-recurso.cognitiveservices.azure.com/'). Os modelos Claude no Foundry
+    atendem sempre em https://<recurso>.services.ai.azure.com/anthropic/."""
+    from urllib.parse import urlparse
     v = (valor or "").strip()
     if not v:
         return {}
     if not v.startswith(("http://", "https://")):
-        return {"resource": v}
+        return {"resource": v.strip("/")}
+    host = (urlparse(v).hostname or "").lower()
+    for sufixo in (".services.ai.azure.com", ".cognitiveservices.azure.com", ".openai.azure.com"):
+        if host.endswith(sufixo):
+            return {"resource": host[: -len(sufixo)]}
+    # Outro domínio (ex.: gateway da empresa): usa o caminho até /anthropic
     v = v.split("?")[0]
     i = v.find("/anthropic")
     base = v[: i + len("/anthropic")] if i >= 0 else v.rstrip("/") + "/anthropic"
     return {"base_url": base.rstrip("/") + "/"}
+
+
+def _mensagem_status(e) -> str:
+    msg = f"A API respondeu com erro {e.status_code}: {e.message}"
+    if "api-version" in str(e.message):
+        msg += ("\n\nEsse erro aparece quando o endereço aponta para a API genérica do Azure, e não para "
+                "a dos modelos Claude. Use o endereço do recurso: "
+                "https://<recurso>.services.ai.azure.com/anthropic/ (ou só o nome do recurso).")
+    return msg
 
 
 class ClaudeAPI(ProvedorIA):
@@ -121,7 +139,7 @@ class ClaudeAPI(ProvedorIA):
         except anthropic.APIConnectionError:
             raise ErroIA("Não foi possível conectar. Verifique a internet, o proxy da empresa ou o endereço informado.")
         except anthropic.APIStatusError as e:
-            raise ErroIA(f"A API respondeu com erro {e.status_code}: {e.message}")
+            raise ErroIA(_mensagem_status(e))
         return f"Conexão OK ({r.model})."
 
     # ---------------------------------------------------------------- geração
@@ -135,7 +153,8 @@ class ClaudeAPI(ProvedorIA):
             if not arq.exists():
                 continue
             dados, tipo = _imagem_base64(arq)
-            blocos.append({"type": "text", "text": f"Imagem: {nome}"})
+            arquivo = Path(nome).name
+            blocos.append({"type": "text", "text": f"Imagem {nome} (nas figuras, use no campo \"tela\" exatamente: {arquivo})"})
             blocos.append({"type": "image", "source": {"type": "base64", "media_type": tipo, "data": dados}})
         return blocos
 
@@ -175,7 +194,7 @@ class ClaudeAPI(ProvedorIA):
                 raise ErroIA("Operação cancelada pelo usuário.")
             raise ErroIA("Não foi possível conectar à API. Verifique a internet ou o proxy da empresa.")
         except anthropic.APIStatusError as e:
-            raise ErroIA(f"A API respondeu com erro {e.status_code}: {e.message}")
+            raise ErroIA(_mensagem_status(e))
         except Exception:
             if self._cancelado:
                 raise ErroIA("Operação cancelada pelo usuário.")

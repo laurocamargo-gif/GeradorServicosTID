@@ -6,3 +6,5 @@ numpy==2.5.3
 Send2Trash==1.8.3
 yt-dlp==2026.10.26
 anthropic==2.15.0
+pypdf==7.2.0
+pypdfium2==5.15.0

@@ -141,7 +141,66 @@ Formato:
 Responda apenas com o JSON no formato pedido."""
 
 
-def analise_final(analise: dict, respostas: list[dict], solicitante: str, fonte_chamado: bool = False) -> str:
+FIDELIDADE_DOCUMENTO = """
+FIDELIDADE AO DOCUMENTO (regra mais importante):
+- O documento já descreve as alterações necessárias: ele é a definição do serviço. Especifique
+  exatamente o que está nele. NÃO acrescente funcionalidades, restrições, validações, permissões,
+  telas, campos, exceções ou detalhes técnicos que o documento não mencione.
+- Use as palavras do documento: nomes de telas, campos, botões, menus, cliente e caminho exatamente
+  como estão escritos nele (ou nas imagens). Não troque termos nem complete caminhos.
+- Regras de negócio: cada regra deve corresponder a algo escrito no documento. Critérios de aceite e
+  casos de teste: cubra o que o documento pede e um teste de regressão do fluxo atual citado nele.
+- Contexto, situação atual e situação desejada: escritos a partir do documento, sem suposições.
+- As imagens do documento são as figuras da especificação: aproveite-as nos passos, na ordem em que
+  aparecem, sempre que ilustrarem o passo.
+"""
+
+
+def analise_documento(nome: str, solicitante: str, nome_arquivo: str, texto: str, imagens: list[dict],
+                      campos: dict | None = None, sugestoes: bool = False, digitalizado: bool = False) -> str:
+    lista = "\n".join(f"- telas_grade/{i['arquivo']} ({i['largura']}x{i['altura']} px, em: {i['evento']})"
+                      for i in imagens) or "(o documento não tem imagens)"
+    campos = campos or {}
+    rascunho = "\n".join(f"- {rot}: {campos[ch]}" for ch, rot in CAMPOS_ABERTURA if campos.get(ch))
+    rascunho = (f"""
+Rascunho de abertura escrito no documento. Copie LITERALMENTE estes valores para a abertura
+(Propósito, Solicitante, Caminho, Descrição e Tem anexo?, quando presentes), sem reescrever:
+{rascunho}
+""" if rascunho else "")
+    modo = (MODO_SUGESTOES if sugestoes else MODO_FIEL).replace("chamado", "documento").replace("CHAMADO", "DOCUMENTO")
+    aviso_digital = ("\nO PDF é digitalizado (sem texto): o conteúdo está nas imagens das páginas "
+                     "(pagina_NN.png). Leia-as com atenção; as figuras podem ser recortes dessas páginas.\n"
+                     if digitalizado else "")
+    return f"""Você é analista de sistemas da TID Software. A equipe recebeu um documento pronto (Word ou PDF)
+com as alterações necessárias no sistema SCI e precisa abrir o serviço para o desenvolvimento.
+Sua tarefa é transformar esse documento na especificação do serviço, de forma fiel ao que está nele.
+
+Nome dado ao serviço: {nome}
+Arquivo: {nome_arquivo}
+Solicitante informado no programa: {solicitante or "[não informado]"}
+{FIDELIDADE_DOCUMENTO}{modo}{rascunho}{aviso_digital}
+Texto do documento, na ordem em que aparece (títulos com #, listas com -, tabelas com |;
+"[imagem anexada: …]" marca onde cada imagem está):
+{texto}
+
+Imagens do documento. Abra TODAS com a ferramenta Read antes de responder:
+{lista}
+{PADRAO_TID}
+Formato:
+- Escreva em português do Brasil, de forma objetiva.
+- "passos": o caminho até o ponto da alteração, como descrito no documento, associando a cada passo
+  a imagem do documento que o mostra (campo "tela" = nome do arquivo, ex.: imagem_01.png). Se a imagem
+  já estiver recortada e destacada, use "recorte": null e "destaques": []; senão, destaque (em pixels
+  da imagem original, medindo pela régua vermelha/azul a cada 100 px) o botão/campo citado.
+- "regras": RN01…; "criterios": Dado/Quando/Então, CA01…; "casos_teste": CT01… com passos executáveis,
+  resultado esperado verificável e referência (CAxx).
+- "decisoes": decisões que o próprio documento registra (se houver); senão, lista vazia.
+- "perguntas": conforme o MODO acima.
+Responda apenas com o JSON no formato pedido."""
+
+
+def analise_final(analise: dict, respostas: list[dict], solicitante: str, fonte_chamado: bool = False,
+                  fonte_documento: bool = False) -> str:
     resp = "\n".join(f"- {r['id']}: {r['pergunta']}\n  Resposta: {r['resposta']}" for r in respostas)
     return f"""Você é analista de sistemas da TID Software. Abaixo está a análise inicial de um
 serviço e as respostas do solicitante para as perguntas que ficaram em aberto.
@@ -154,7 +213,7 @@ Atualize a análise incorporando as respostas:
 - "perguntas" deve ficar vazia;
 - mantenha as figuras (tela, recorte, destaques) como estão, a não ser que uma resposta mude o passo;
 - solicitante: {solicitante or "[informar]"}.
-{FIDELIDADE_CHAMADO if fonte_chamado else ""}
+{FIDELIDADE_CHAMADO if fonte_chamado else ""}{FIDELIDADE_DOCUMENTO if fonte_documento else ""}
 Se uma resposta estiver vazia ou disser "não sei", mantenha o comportamento sugerido e
 deixe isso claro na decisão.
 {PADRAO_TID}

@@ -22,6 +22,8 @@ def cli(args: list[str]) -> int:
             p = Projeto.criar_de_link(cfg.pasta_projetos, nome, origem, sol)
         elif origem.lower().endswith(".txt"):          # arquivo de chamado (base64 do histórico)
             p = Projeto.criar_de_chamado(cfg.pasta_projetos, nome, origem, sol)
+        elif origem.lower().endswith((".docx", ".pdf")):  # documento pronto
+            p = Projeto.criar_de_documento(cfg.pasta_projetos, nome, origem, sol)
         else:
             p = Projeto.criar(cfg.pasta_projetos, nome, origem, sol)
     print(f"Projeto: {p.pasta}")

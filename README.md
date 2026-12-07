@@ -26,6 +26,10 @@ Na tela **Novo serviço**, escolha **Arquivo do computador** (arraste o vídeo o
 
 A terceira opção, **Chamado (arquivo)**, recebe o arquivo `.txt` exportado do sistema de chamados: o histórico do chamado em HTML, codificado em base64. O programa lê todas as mensagens (comentários internos, respostas à cliente e respostas do solicitante) e as imagens anexadas, descartando as assinaturas de e-mail. Também identifica número, cliente, caminho, app, solicitante e propósito, e preenche o nome do serviço e o solicitante. O que foi combinado com o cliente vira **decisão registrada** no documento. Como o chamado costuma trazer tudo, a IA só faz perguntas se faltar algo essencial. Cada serviço usa uma única fonte: vídeo, link ou chamado.
 
+### Documento Word ou PDF
+
+A quarta opção, **Word / PDF**, recebe um documento que já descreve as alterações (`.docx` ou `.pdf`; um `.doc` antigo deve ser salvo antes como `.docx`). O programa lê o texto na ordem, com títulos, listas e tabelas, e **aproveita as imagens do documento como figuras**. Imagens repetidas, ícones e formatos que não consegue abrir (EMF/WMF) são ignorados, com um aviso no histórico. Um PDF escaneado, sem texto, tem as páginas lidas como imagens. Como no chamado, a especificação é **fiel ao documento** por padrão, e a opção "Permitir que a IA sugira pontos pertinentes" vale também para esta fonte.
+
 ### Salvar e continuar depois
 
 Cada serviço fica em uma pasta própria (padrão: `Documentos\Servicos TID`). Ao terminar, cada etapa grava o seu resultado em `projeto.json`. Se o programa for fechado, pausado ou der erro, basta abrir o serviço na lista e clicar em **Continuar**: o que já foi feito não é refeito. Na tela de perguntas existe **Salvar e continuar depois**. **Refazer a partir de…** permite repetir uma etapa.

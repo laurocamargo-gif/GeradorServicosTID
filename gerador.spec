@@ -11,7 +11,10 @@ for pkg in ("faster_whisper", "ctranslate2"):
 from PyInstaller.utils.hooks import collect_submodules
 hidden += collect_submodules("send2trash")    # envio para a Lixeira do Windows
 hidden += collect_submodules("anthropic.lib")   # clientes Foundry/Bedrock carregados sob demanda
-hidden += collect_submodules("yt_dlp")        # download de vídeos por link (extratores carregados sob demanda)
+hidden += collect_submodules("yt_dlp")
+for pkg in ("pypdfium2", "pypdfium2_raw"):   # PDF escaneado: biblioteca nativa do PDFium
+    d, b, h = collect_all(pkg)
+    datas += d; binaries += b; hidden += h        # download de vídeos por link (extratores carregados sob demanda)
 datas += collect_data_files("docx")          # modelo padrão do Word usado pelo python-docx
 datas += collect_data_files("onnxruntime")
 

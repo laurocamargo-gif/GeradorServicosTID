@@ -284,3 +284,83 @@ Especificação atual (JSON):
 {RESUMO_MUDANCAS}
 {PADRAO_TID}
 Responda apenas com o JSON completo e atualizado no formato pedido (inclui "resumo_mudancas")."""
+
+
+# ------------------------------------------------------------------ várias fontes
+PRIORIDADE_FONTES = """
+VÁRIAS FONTES — REGRA DE PRIORIDADE:
+- O chamado e o documento DEFINEM o serviço: o que fazer, a solução combinada e as regras.
+- O vídeo COMPLEMENTA: explicação, caminho nas telas e as figuras. Use o vídeo para detalhar e ilustrar
+  o que a definição diz; não transforme em regra algo que só o vídeo sugere e que a definição não cobre,
+  a não ser que não exista chamado nem documento entre as fontes.
+- CONTRADIÇÃO entre fontes (ex.: o documento diz "só na inclusão" e o vídeo mostra também a alteração):
+  NÃO escolha sozinho. Registre em "perguntas", citando as fontes envolvidas no campo "motivo", e use
+  como "sugestao" o que diz o chamado/documento.
+- As figuras podem vir de qualquer fonte (o prefixo f1_, f2_… do nome do arquivo indica a fonte).
+"""
+
+FIDELIDADE_FONTES = """
+FIDELIDADE ÀS FONTES:
+- Especifique o que as fontes dizem. NÃO acrescente funcionalidades, restrições, validações, permissões,
+  telas, campos ou detalhes técnicos que nenhuma fonte mencione.
+- Use as palavras das fontes (nomes de telas, campos, botões, menus, cliente e caminho) sem trocar termos
+  nem completar caminhos.
+- Quando a TID propôs uma solução e o cliente aceitou (no chamado), a solução aceita é o serviço.
+"""
+
+MODO_FIEL_MULTI = """
+MODO: FIEL ÀS FONTES (sugestões da IA desligadas)
+- Em "perguntas", registre SOMENTE contradições entre as fontes. Nenhuma outra pergunta ou sugestão.
+"""
+
+
+def _regras_multiplas(tem_definicao: bool) -> str:
+    r = REGRAS_GERAIS.replace("dito no vídeo", "registrado nas fontes")
+    if tem_definicao:
+        # Com chamado/documento, as perguntas seguem só o MODO (fiel: apenas contradições).
+        r = r.replace("""  Quando algo importante não estiver claro (valores limite, se vale para inclusão e alteração,
+  permissões, parâmetros, mensagens), registre como pergunta em "perguntas", com uma sugestão
+  de resposta provável.""", "")
+        r = r.replace('- "perguntas": numeradas P01, P02... no máximo 8, só o que realmente muda a implementação ou os testes.',
+                      '- "perguntas": numeradas P01, P02…, conforme o MODO acima.')
+        r = r.replace("Inclua testes de limite e pelo menos um de regressão do que já funcionava.",
+                      "Inclua um teste de regressão do que já funcionava.")
+    return r
+
+
+def analise_multipla(nome: str, solicitante: str, secoes: list[dict], telas: list[dict],
+                     campos: dict | None = None, sugestoes: bool = False) -> str:
+    tem_definicao = any(s["define"] for s in secoes)
+    campos = campos or {}
+    rascunho = "\n".join(f"- {rot}: {campos[ch]}" for ch, rot in CAMPOS_ABERTURA if campos.get(ch))
+    rascunho = (f"""
+Rascunho de abertura escrito no chamado/documento. Copie LITERALMENTE estes valores para a abertura
+(Propósito, Solicitante, Caminho, Descrição e Tem anexo?, quando presentes), sem reescrever:
+{rascunho}
+""" if rascunho else "")
+    if tem_definicao:
+        modo = FIDELIDADE_FONTES + (MODO_SUGESTOES.replace("chamado", "chamado/documento") if sugestoes else MODO_FIEL_MULTI)
+    else:
+        modo = ""          # só vídeos: mesmas regras de um serviço de vídeo
+    blocos = "\n\n".join(
+        f"## {s['rotulo']}{'  [DEFINE O SERVIÇO]' if s['define'] else '  [COMPLEMENTA]'}\n{s['texto']}"
+        for s in secoes)
+    lista = "\n".join(f"- telas_grade/{t['arquivo']} ({t['largura']}x{t['altura']} px, {t.get('evento', '')})"
+                      for t in telas) or "(sem telas)"
+    return f"""Você é analista de sistemas da TID Software. Um serviço (alteração ou nova funcionalidade) no
+sistema SCI foi descrito em VÁRIAS FONTES, listadas abaixo. Sua tarefa é juntar as fontes numa única
+especificação do serviço.
+
+Nome dado ao serviço: {nome}
+Solicitante informado no programa: {solicitante or "[não informado]"}
+{PRIORIDADE_FONTES}{modo}{rascunho}
+Fontes:
+
+{blocos}
+
+Telas e imagens de todas as fontes. Abra TODAS com a ferramenta Read antes de responder:
+{lista}
+{PADRAO_TID}
+{_regras_multiplas(tem_definicao)}
+"decisoes": registre o que o chamado mostra como combinado com o cliente (se houver).
+Responda apenas com o JSON no formato pedido."""

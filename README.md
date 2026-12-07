@@ -30,6 +30,15 @@ A terceira opção, **Chamado (arquivo)**, recebe o arquivo `.txt` exportado do 
 
 A quarta opção, **Word / PDF**, recebe um documento que já descreve as alterações (`.docx` ou `.pdf`; um `.doc` antigo deve ser salvo antes como `.docx`). O programa lê o texto na ordem, com títulos, listas e tabelas, e **aproveita as imagens do documento como figuras**. Imagens repetidas, ícones e formatos que não consegue abrir (EMF/WMF) são ignorados, com um aviso no histórico. Um PDF escaneado, sem texto, tem as páginas lidas como imagens. Como no chamado, a especificação é **fiel ao documento** por padrão, e a opção "Permitir que a IA sugira pontos pertinentes" vale também para esta fonte.
 
+### Várias fontes no mesmo serviço
+
+Em **Novo serviço**, escolha uma fonte e clique em **Adicionar outra fonte** quantas vezes precisar, combinando vídeos, links, chamados e documentos, sem limite. A fonte que estiver escolhida ao clicar em **Iniciar** também entra. Cada fonte é processada como numa fonte única, na pasta `fontes/fN`, e as telas e imagens recebem o prefixo da fonte (`f1_`, `f2_`…). A IA monta **uma única especificação** seguindo esta regra de prioridade:
+- **chamado e documento definem** o serviço: o que fazer, a solução combinada e as regras;
+- **o vídeo complementa**, com a explicação, o caminho nas telas e as figuras;
+- **contradições entre as fontes viram perguntas**, mesmo no modo fiel, com a sugestão de seguir o chamado ou o documento.
+
+Um serviço com uma fonte só continua funcionando como antes.
+
 ### Refazer a análise e versões
 
 Na tela de resultado, **Refazer análise…** abre uma janela para passar instruções à IA. Vale para as quatro fontes: vídeo, link, chamado e Word/PDF.

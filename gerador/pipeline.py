@@ -148,7 +148,18 @@ class Pipeline:
                                              transcricao.como_texto(segs), info["telas"])
             self.aviso("O Claude está assistindo às telas e lendo a transcrição. "
                        "Isso costuma levar de 2 a 6 minutos…", None)
-        an = self.ia.gerar_json(prompt, esquema.ANALISE, self.p.pasta, self.p.pasta / "ia" / "analise_inicial.log")
+        refazer = self.p.dados.get("refazer") or {}
+        esq = esquema.ANALISE
+        if refazer.get("modo") == "zero":
+            anterior = self.p.analise_da_versao(self.p.versao_atual) or self.p.ler_json("ia/analise_final.json")
+            prompt += "\n" + prompts.bloco_refazer(refazer["instrucoes"], anterior)
+            esq = esquema.ANALISE_COM_RESUMO
+            self.aviso("Refazendo a análise do zero com as suas instruções. Isso costuma levar de 2 a 6 minutos…", None)
+        an = self.ia.gerar_json(prompt, esq, self.p.pasta, self.p.pasta / "ia" / "analise_inicial.log")
+        if refazer.get("modo") == "zero":
+            refazer["resumo"] = str(an.pop("resumo_mudancas", "") or "").strip()
+            self.p.dados["refazer"] = refazer
+        an.pop("resumo_mudancas", None)
         self._ajustar(an)
         if self.p.tipo in ("chamado", "documento") and not self.p.sugestoes_ia:
             an["perguntas"] = []        # modo fiel: sem perguntas, a especificação sai direto da fonte
@@ -167,7 +178,30 @@ class Pipeline:
         if finalizar:
             self.p.concluir("respondido")
 
+    def ajustar_analise(self, refazer: dict):
+        """Refazer no modo 'ajuste': aplica as instruções sobre a análise atual."""
+        self.ia = criar_provedor(self.cfg)
+        self.aviso(f"Verificando {self.ia.nome}…", None)
+        self.ia.verificar()
+        atual = self.p.ler_json("ia/analise_final.json")
+        telas = (self.p.ler_json("video.json") or {}).get("telas", [])
+        self.aviso("O Claude está ajustando a especificação com as suas instruções. "
+                   "Isso costuma levar de 1 a 3 minutos…", None)
+        final = self.ia.gerar_json(
+            prompts.ajuste(atual, refazer["instrucoes"], telas, self.p.dados.get("solicitante", ""),
+                           fonte_chamado=self.p.tipo == "chamado", fonte_documento=self.p.tipo == "documento"),
+            esquema.ANALISE_COM_RESUMO, self.p.pasta, self.p.pasta / "ia" / "ajuste.log")
+        refazer["resumo"] = str(final.pop("resumo_mudancas", "") or "").strip()
+        self.p.dados["refazer"] = refazer
+        self._ajustar(final)
+        final["perguntas"] = []
+        self.p.gravar_json("ia/analise_final.json", final)
+        self.p.concluir("refinado")
+
     def refinar(self):
+        refazer = self.p.dados.get("refazer") or {}
+        if refazer.get("modo") == "ajuste":
+            return self.ajustar_analise(refazer)
         self.ia = criar_provedor(self.cfg)
         an = self.p.ler_json("ia/analise_inicial.json")
         resp = self.p.dados.get("respostas", {})
@@ -196,7 +230,20 @@ class Pipeline:
         for a in avisos:
             self.p.registrar(f"Aviso: {a}")
         self.p.dados["documento"] = str(arq.relative_to(self.p.pasta))
+        self._versionar(an)
         self.p.concluir("documento")
+
+    def _versionar(self, an: dict):
+        """Cada refação vira uma nova versão; gerar o Word de novo só atualiza a versão atual."""
+        refazer = self.p.dados.pop("refazer", None)
+        if refazer:
+            self.p.registrar_versao(refazer["modo"], refazer.get("instrucoes", ""), refazer.get("resumo", ""))
+        elif not self.p.versoes:
+            self.p.registrar_versao("original")
+        elif self.p.analise_da_versao(self.p.versao_atual) != an:
+            self.p.registrar_versao("respostas")       # ex.: "Revisar respostas" mudou a análise
+        else:
+            self.p.atualizar_versao_atual()
 
     @staticmethod
     def _limpar(valor):
@@ -212,7 +259,10 @@ class Pipeline:
     def _ajustar(self, an: dict):
         an.update(self._limpar(an))
         ab = an["abertura"]
-        if self.p.tipo in ("chamado", "documento"):
+        instr = ((self.p.dados.get("refazer") or {}).get("instrucoes") or "").lower()
+        muda_abertura = any(k in instr for k in ("abertura", "propósito", "proposito", "caminho",
+                                                 "solicitante", "descrição", "descricao", "tem anexo"))
+        if self.p.tipo in ("chamado", "documento") and not muda_abertura:
             # Fidelidade: o rascunho de abertura escrito na fonte entra literalmente.
             campos = (self.p.ler_json(f"{self.p.tipo}.json") or {}).get("campos", {})
             for chave in ("proposito", "caminho", "descricao", "solicitante", "tem_anexo"):

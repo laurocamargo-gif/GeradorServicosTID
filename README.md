@@ -30,6 +30,15 @@ A terceira opção, **Chamado (arquivo)**, recebe o arquivo `.txt` exportado do 
 
 A quarta opção, **Word / PDF**, recebe um documento que já descreve as alterações (`.docx` ou `.pdf`; um `.doc` antigo deve ser salvo antes como `.docx`). O programa lê o texto na ordem, com títulos, listas e tabelas, e **aproveita as imagens do documento como figuras**. Imagens repetidas, ícones e formatos que não consegue abrir (EMF/WMF) são ignorados, com um aviso no histórico. Um PDF escaneado, sem texto, tem as páginas lidas como imagens. Como no chamado, a especificação é **fiel ao documento** por padrão, e a opção "Permitir que a IA sugira pontos pertinentes" vale também para esta fonte.
 
+### Refazer a análise e versões
+
+Na tela de resultado, **Refazer análise…** abre uma janela para passar instruções à IA. Vale para as quatro fontes: vídeo, link, chamado e Word/PDF.
+- **Ajustar a análise atual** (recomendado): a IA muda só o que foi pedido e mantém o resto. É mais rápido e mais barato.
+- **Refazer do zero**: a IA lê de novo a fonte e as telas e refaz tudo, levando as instruções em conta.
+- **Atalhos** acrescentam pedidos comuns ao texto: mais testes de exceção, texto mais enxuto, não acrescentar nada, corrigir o caminho.
+- Cada refação gera uma **nova versão** (v1, v2…), com o seu próprio Word e as instruções usadas, guardada em `versoes/`. A tela mostra **o que mudou** e permite abrir ou **voltar a usar** qualquer versão.
+- A fidelidade ao chamado e ao documento continua valendo, e a abertura escrita na fonte segue literal, a não ser que a instrução fale da abertura.
+
 ### Salvar e continuar depois
 
 Cada serviço fica em uma pasta própria (padrão: `Documentos\Servicos TID`). Ao terminar, cada etapa grava o seu resultado em `projeto.json`. Se o programa for fechado, pausado ou der erro, basta abrir o serviço na lista e clicar em **Continuar**: o que já foi feito não é refeito. Na tela de perguntas existe **Salvar e continuar depois**. **Refazer a partir de…** permite repetir uma etapa.

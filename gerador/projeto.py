@@ -191,6 +191,83 @@ class Projeto:
         self.dados["erro"] = {"etapa": etapa, "mensagem": msg, "quando": _agora()}
         self.registrar(f"Erro em {dict(ETAPAS)[etapa]}: {msg[:300]}")
 
+    # ---------- versões (refazer análise) ----------
+    MODOS = {"original": "Original", "ajuste": "Ajuste", "zero": "Refeita do zero",
+             "respostas": "Respostas revisadas"}
+
+    @property
+    def versoes(self) -> list[dict]:
+        return self.dados.get("versoes", [])
+
+    @property
+    def versao_atual(self) -> int:
+        return int(self.dados.get("versao_atual") or (len(self.versoes) or 0))
+
+    def registrar_versao(self, modo: str, instrucoes: str = "", resumo: str = "") -> int:
+        """Guarda a análise e o Word atuais como uma nova versão (versoes/vN)."""
+        doc = self.pasta / self.dados.get("documento", "")
+        if not doc.is_file():
+            raise FileNotFoundError("Não há documento gerado para guardar como versão.")
+        n = len(self.versoes) + 1
+        pasta = self.pasta / "versoes" / f"v{n}"
+        pasta.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.pasta / "ia" / "analise_final.json", pasta / "analise.json")
+        abertura = self.pasta / "saida" / "abertura.txt"
+        if abertura.exists():
+            shutil.copy2(abertura, pasta / "abertura.txt")
+        destino = pasta / f"{doc.stem} (v{n}){doc.suffix}"
+        shutil.copy2(doc, destino)
+        self.dados.setdefault("versoes", []).append({
+            "n": n, "criado_em": _agora(), "modo": modo, "instrucoes": instrucoes, "resumo": resumo,
+            "documento": str(destino.relative_to(self.pasta)), "documento_saida": self.dados.get("documento"),
+        })
+        self.dados["versao_atual"] = n
+        self.registrar(f"Versão {n} registrada ({self.MODOS.get(modo, modo)})")
+        return n
+
+    def atualizar_versao_atual(self) -> None:
+        """O Word foi gerado de novo para a mesma análise: atualiza os arquivos da versão atual."""
+        v = next((v for v in self.versoes if v["n"] == self.versao_atual), None)
+        doc = self.pasta / self.dados.get("documento", "")
+        if not v or not doc.is_file():
+            return
+        shutil.copy2(doc, self.pasta / v["documento"])
+        abertura = self.pasta / "saida" / "abertura.txt"
+        if abertura.exists():
+            shutil.copy2(abertura, self.pasta / "versoes" / f"v{v['n']}" / "abertura.txt")
+        v["documento_saida"] = self.dados.get("documento")
+        self.salvar()
+
+    def analise_da_versao(self, n: int) -> dict | None:
+        return self.ler_json(f"versoes/v{n}/analise.json")
+
+    def restaurar_versao(self, n: int) -> None:
+        """Volta a usar uma versão anterior: análise, abertura e Word passam a ser os dela."""
+        v = next((v for v in self.versoes if v["n"] == n), None)
+        if not v:
+            raise ValueError(f"Versão {n} não existe.")
+        pasta = self.pasta / "versoes" / f"v{n}"
+        shutil.copy2(pasta / "analise.json", self.pasta / "ia" / "analise_final.json")
+        if (pasta / "abertura.txt").exists():
+            shutil.copy2(pasta / "abertura.txt", self.sub("saida") / "abertura.txt")
+        saida = self.pasta / (v.get("documento_saida") or f"saida/{Path(v['documento']).name}")
+        saida.parent.mkdir(exist_ok=True)
+        shutil.copy2(self.pasta / v["documento"], saida)
+        self.dados["documento"] = str(saida.relative_to(self.pasta))
+        self.dados["versao_atual"] = n
+        self.registrar(f"Voltou para a versão {n}")
+
+    def preparar_refazer(self, modo: str, instrucoes: str) -> None:
+        """Agenda a refação: 'ajuste' (sobre a análise atual) ou 'zero' (lê a fonte de novo)."""
+        if modo not in ("ajuste", "zero"):
+            raise ValueError(modo)
+        if not self.versoes and self.dados.get("documento"):
+            self.registrar_versao("original")          # serviços gerados antes das versões existirem
+        self.dados["refazer"] = {"modo": modo, "instrucoes": instrucoes.strip(), "quando": _agora()}
+        if modo == "zero":
+            self.dados["respostas"] = {}       # perguntas novas não herdam respostas antigas
+        self.reabrir_a_partir("refinado" if modo == "ajuste" else "analisado")
+
     # ---------- caminhos ----------
     @property
     def nome(self) -> str:

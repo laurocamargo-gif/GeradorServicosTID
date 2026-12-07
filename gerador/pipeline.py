@@ -5,7 +5,7 @@ Pode ser interrompido a qualquer momento: ao rodar de novo, pula o que já foi c
 from pathlib import Path
 from typing import Callable
 
-from . import chamado, documento, download, fonte_documento, transcricao, video
+from . import chamado, documento, download, fonte_documento, multiplas, transcricao, video
 from .config import Config
 from .ia import criar_provedor
 from .ia import esquema, prompts
@@ -89,7 +89,18 @@ class Pipeline:
                              "(repetidas, muito pequenas ou em formato não suportado, como EMF/WMF)")
         self.p.concluir("telas")
 
+    def _tem(self, tipo: str) -> bool:
+        """O serviço tem uma fonte deste tipo (fonte única ou entre as várias)?"""
+        return self.p.tipo == tipo or any(f["tipo"] == tipo for f in self.p.fontes)
+
+    def importar(self):
+        if self.p.tipo == "multiplo":
+            return multiplas.importar(self)
+        return self.baixar_video()
+
     def transcrever(self):
+        if self.p.tipo == "multiplo":
+            return multiplas.ler(self)
         if self.p.tipo == "chamado":
             return self.ler_chamado()
         if self.p.tipo == "documento":
@@ -109,6 +120,8 @@ class Pipeline:
         self.p.concluir("transcrito")
 
     def extrair_telas(self):
+        if self.p.tipo == "multiplo":
+            return multiplas.extrair(self)
         if self.p.tipo == "chamado":
             return self.extrair_imagens_chamado()
         if self.p.tipo == "documento":
@@ -128,7 +141,13 @@ class Pipeline:
         self.aviso(f"Verificando {self.ia.nome}…", None)
         self.ia.verificar()
         info = self.p.ler_json("video.json")
-        if self.p.tipo == "chamado":
+        if self.p.tipo == "multiplo":
+            prompt = prompts.analise_multipla(self.p.nome, self.p.dados.get("solicitante", ""),
+                                              multiplas.secoes(self.p), info["telas"],
+                                              multiplas.campos_abertura(self.p), sugestoes=self.p.sugestoes_ia)
+            self.aviso(f"O Claude está juntando as {len(self.p.fontes)} fontes numa só especificação. "
+                       "Isso costuma levar de 3 a 8 minutos…", None)
+        elif self.p.tipo == "chamado":
             dados = self.p.ler_json("chamado.json")
             prompt = prompts.analise_chamado(self.p.nome, self.p.dados.get("solicitante", ""), dados["numero"],
                                              chamado.como_texto(dados), info["telas"], dados.get("campos"),
@@ -189,7 +208,7 @@ class Pipeline:
                    "Isso costuma levar de 1 a 3 minutos…", None)
         final = self.ia.gerar_json(
             prompts.ajuste(atual, refazer["instrucoes"], telas, self.p.dados.get("solicitante", ""),
-                           fonte_chamado=self.p.tipo == "chamado", fonte_documento=self.p.tipo == "documento"),
+                           fonte_chamado=self._tem("chamado"), fonte_documento=self._tem("documento")),
             esquema.ANALISE_COM_RESUMO, self.p.pasta, self.p.pasta / "ia" / "ajuste.log")
         refazer["resumo"] = str(final.pop("resumo_mudancas", "") or "").strip()
         self.p.dados["refazer"] = refazer
@@ -210,8 +229,8 @@ class Pipeline:
                  for q in an["perguntas"]]
         self.aviso("O Claude está incorporando as respostas na especificação…", None)
         final = self.ia.gerar_json(prompts.analise_final(an, lista, self.p.dados.get("solicitante", ""),
-                                                         fonte_chamado=self.p.tipo == "chamado",
-                                                         fonte_documento=self.p.tipo == "documento"),
+                                                         fonte_chamado=self._tem("chamado"),
+                                                         fonte_documento=self._tem("documento")),
                                    esquema.ANALISE, self.p.pasta, self.p.pasta / "ia" / "analise_final.log")
         self._ajustar(final)
         final["perguntas"] = []
@@ -262,7 +281,7 @@ class Pipeline:
         instr = ((self.p.dados.get("refazer") or {}).get("instrucoes") or "").lower()
         muda_abertura = any(k in instr for k in ("abertura", "propósito", "proposito", "caminho",
                                                  "solicitante", "descrição", "descricao", "tem anexo"))
-        if self.p.tipo in ("chamado", "documento") and not muda_abertura:
+        if self.p.tipo in ("chamado", "documento", "multiplo") and not muda_abertura:
             # Fidelidade: o rascunho de abertura escrito na fonte entra literalmente.
             campos = (self.p.ler_json(f"{self.p.tipo}.json") or {}).get("campos", {})
             for chave in ("proposito", "caminho", "descricao", "solicitante", "tem_anexo"):
@@ -276,7 +295,7 @@ class Pipeline:
     def executar(self):
         """Roda da próxima etapa pendente até o fim, ou até precisar do usuário."""
         passos = {
-            "importado": self.baixar_video,
+            "importado": self.importar,
             "transcrito": self.transcrever,
             "telas": self.extrair_telas,
             "analisado": self.analisar,

@@ -115,6 +115,36 @@ class Projeto:
         return p
 
     @classmethod
+    def criar_multiplo(cls, pasta_base: str, nome: str, fontes: list[dict], solicitante: str = "",
+                       sugestoes: bool = False) -> "Projeto":
+        """Serviço com várias fontes. Cada fonte: {"tipo": video|link|chamado|documento, "origem": arquivo ou URL}."""
+        if len(fontes) < 2:
+            raise ValueError("Use os serviços de fonte única para uma fonte só.")
+        pasta = cls._nova_pasta(pasta_base, nome)
+        (pasta / "video").rmdir()
+        lista = []
+        for i, f in enumerate(fontes, 1):
+            fid = f"f{i}"
+            d = pasta / "fontes" / fid
+            d.mkdir(parents=True)
+            item = {"id": fid, "tipo": f["tipo"], "feito": []}
+            if f["tipo"] == "link":
+                item.update(url=f["origem"].strip(), nome=f["origem"].strip(), arquivo=None)
+            else:
+                destino = d / Path(f["origem"]).name
+                shutil.copy2(f["origem"], destino)
+                item.update(arquivo=str(destino.relative_to(pasta)), nome=destino.name, feito=["importado"])
+            lista.append(item)
+        dados = cls._dados(nome, solicitante)
+        dados["fontes"] = lista
+        dados["sugestoes_ia"] = bool(sugestoes)
+        if all("importado" in f["feito"] for f in lista):
+            dados["concluidas"] = ["importado"]
+        p = cls(pasta, dados)
+        p.salvar()
+        return p
+
+    @classmethod
     def criar_de_link(cls, pasta_base: str, nome: str, url: str, solicitante: str = "") -> "Projeto":
         """Serviço a partir de um link da web. O download é feito pela etapa 'importado'."""
         pasta = cls._nova_pasta(pasta_base, nome)
@@ -299,8 +329,15 @@ class Projeto:
         return bool(self.dados.get("sugestoes_ia", self.dados.get("chamado_sugestoes", False)))
 
     @property
+    def fontes(self) -> list[dict]:
+        """Serviço com várias fontes; vazio nos serviços de fonte única."""
+        return self.dados.get("fontes", [])
+
+    @property
     def tipo(self) -> str:
-        """video (arquivo), link, chamado ou documento (Word/PDF)."""
+        """video (arquivo), link, chamado, documento (Word/PDF) ou multiplo (várias fontes)."""
+        if self.dados.get("fontes"):
+            return "multiplo"
         if self.dados.get("origem_chamado"):
             return "chamado"
         if self.dados.get("origem_documento"):
@@ -311,6 +348,12 @@ class Projeto:
         if self.tipo == "chamado":
             especiais = {"importado": "Chamado importado", "transcrito": "Histórico do chamado lido",
                          "telas": "Imagens do chamado extraídas"}
+            if etapa in especiais:
+                return especiais[etapa]
+        if self.tipo == "multiplo":
+            especiais = {"importado": f"Fontes importadas ({len(self.fontes)})",
+                         "transcrito": "Fontes lidas (transcrições e textos)",
+                         "telas": "Telas e imagens extraídas"}
             if etapa in especiais:
                 return especiais[etapa]
         if self.tipo == "documento":

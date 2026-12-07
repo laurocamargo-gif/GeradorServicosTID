@@ -597,3 +597,64 @@ def test_servico_antigo_ganha_versao_original_ao_refazer(servico_pronto):
     p.preparar_refazer("ajuste", "Encurte.")
     Pipeline(p, cfg).executar()
     assert [v["modo"] for v in Projeto.abrir(p.pasta).versoes] == ["original", "ajuste"]
+
+
+# ---------------------------------------------------------------- várias fontes
+@precisa_ffmpeg
+def test_varias_fontes_video_documento_chamado(tmp_path, video_sintetico, docx_servico, arquivo_chamado, monkeypatch):
+    ia = IAFalsa()
+    monkeypatch.setattr(pipeline, "criar_provedor", lambda cfg: ia)
+    monkeypatch.setattr(pipeline.multiplas.transcricao, "transcrever",
+                        lambda *a, **k: [{"inicio": 0.0, "fim": 5.0, "texto": "explicação no vídeo"}])
+    cfg = Config(pasta_projetos=str(tmp_path / "proj"), caminho_ffmpeg=FFMPEG)
+    fontes = [{"tipo": "video", "origem": str(video_sintetico)},
+              {"tipo": "documento", "origem": str(docx_servico)},
+              {"tipo": "chamado", "origem": str(arquivo_chamado)}]
+    p = Projeto.criar_multiplo(cfg.pasta_projetos, "Três fontes", fontes, "")
+    assert p.tipo == "multiplo" and [f["id"] for f in p.fontes] == ["f1", "f2", "f3"]
+    assert p.proxima_etapa() == "transcrito" and p.rotulo("importado") == "Fontes importadas (3)"
+    with pytest.raises(Interrompido):           # modo fiel: perguntas só de contradição (a IA de teste devolve 6)
+        Pipeline(p, cfg).executar()
+    p = Projeto.abrir(p.pasta)
+    telas = [t["arquivo"] for t in p.ler_json("video.json")["telas"]]
+    assert any(t.startswith("f1_tela_") for t in telas)
+    assert {"f2_imagem_01.png", "f2_imagem_02.png", "f3_imagem_01.png"} <= set(telas)
+    assert all((p.pasta / "telas_grade" / t).exists() for t in telas)
+    pr = ia.chamadas[0]
+    assert "VÁRIAS FONTES — REGRA DE PRIORIDADE" in pr and "MODO: FIEL ÀS FONTES" in pr
+    assert "## Fonte 1 – Vídeo" in pr and "[COMPLEMENTA]" in pr and "explicação no vídeo" in pr
+    assert "## Fonte 2 – Documento (servico.docx)  [DEFINE O SERVIÇO]" in pr
+    assert "telas_grade/f2_imagem_01.png" in pr and "telas_grade/f3_imagem_01.png" in pr
+    assert "Copie LITERALMENTE" in pr and "Quando algo importante não estiver claro" not in pr
+    Pipeline(p, cfg).salvar_respostas({}, finalizar=True)
+    Pipeline(p, cfg).executar()
+    p = Projeto.abrir(p.pasta)
+    assert p.proxima_etapa() is None and [v["modo"] for v in p.versoes] == ["original"]
+    abertura = (p.pasta / "saida" / "abertura.txt").read_text(encoding="utf-8")
+    assert "Propósito: Avisar quando o Centro de Custo" in abertura      # o chamado vem antes do documento
+    d = Document(p.pasta / p.dados["documento"])
+    origem = next(c.text for t in d.tables for r in t.rows for c in r.cells if c.text.startswith("Várias fontes"))
+    assert "Vídeo teste.mp4" in origem and "Documento servico.docx" in origem and "Chamado" in origem
+
+
+@precisa_ffmpeg
+def test_varias_fontes_com_link_retoma_download(tmp_path, servidor_video, docx_servico, monkeypatch):
+    ia = IAFalsa()
+    monkeypatch.setattr(pipeline, "criar_provedor", lambda cfg: ia)
+    monkeypatch.setattr(pipeline.multiplas.transcricao, "transcrever",
+                        lambda *a, **k: [{"inicio": 0.0, "fim": 5.0, "texto": "fala"}])
+    cfg = Config(pasta_projetos=str(tmp_path / "proj"), caminho_ffmpeg=FFMPEG)
+    p = Projeto.criar_multiplo(cfg.pasta_projetos, "Link + doc",
+                               [{"tipo": "link", "origem": f"{servidor_video}/demo.mp4"},
+                                {"tipo": "documento", "origem": str(docx_servico)}], "", sugestoes=True)
+    assert p.proxima_etapa() == "importado"                # o link ainda precisa ser baixado
+    with pytest.raises(Interrompido):
+        Pipeline(p, cfg).executar()
+    p = Projeto.abrir(p.pasta)
+    assert (p.pasta / p.fontes[0]["arquivo"]).exists() and "SUGESTÕES DA IA ATIVADAS" in ia.chamadas[0]
+    assert all(f["feito"] == ["importado", "lido", "imagens"] for f in p.fontes)
+
+
+def test_varias_fontes_pede_ao_menos_duas(tmp_path, docx_servico):
+    with pytest.raises(ValueError):
+        Projeto.criar_multiplo(str(tmp_path), "x", [{"tipo": "documento", "origem": str(docx_servico)}])

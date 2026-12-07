@@ -533,14 +533,13 @@ class Pagina(QWidget):
 
 # ====================================================================== páginas
 class PaginaNovo(Pagina):
-    criar = Signal(str, str, str, str, bool)   # (origem, nome, solicitante, tipo: arquivo|link|chamado, sugestões)
+    criar = Signal(object, str, str, bool)   # (fontes [{tipo, origem, nome}], nome, solicitante, sugestões)
 
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
-        self.cabecalho("Novo serviço", "Escolha a fonte do serviço: um vídeo do computador, o link de um vídeo, o "
-                       "arquivo do chamado ou um documento Word/PDF. O programa prepara a abertura, "
-                       "a especificação e os testes.")
+        self.cabecalho("Novo serviço", "Escolha uma ou mais fontes: vídeo do computador, link de um vídeo, arquivo do chamado "
+                       "ou documento Word/PDF. O programa prepara a abertura, a especificação e os testes.")
         c, cv = cartao(margem=24)
         seg = QFrame(); seg.setObjectName("segmentos")
         sh = QHBoxLayout(seg); sh.setContentsMargins(3, 3, 3, 3); sh.setSpacing(2)
@@ -577,7 +576,17 @@ class PaginaNovo(Pagina):
         exp.setContentsMargins(26, 0, 0, 0); exp.setStyleSheet("background:transparent")
         sv.addWidget(exp)
         self.op_sug.setVisible(False)
-        self.grupo.idClicked.connect(lambda i: self.op_sug.setVisible(i in (2, 3)))
+        self.grupo.idClicked.connect(self._atualizar_sugestoes)
+        # Lista de fontes já adicionadas (serviço com várias fontes)
+        self.fontes: list[dict] = []
+        self.cartao_fontes, fl = cartao("cartao_suave", 14); fl.setSpacing(6)
+        self.titulo_fontes = rotulo("", "titulo_cartao"); fl.addWidget(self.titulo_fontes)
+        self.dica_fontes = rotulo("", "suave", True); fl.addWidget(self.dica_fontes)
+        self.lista_fontes = QVBoxLayout(); self.lista_fontes.setSpacing(4); fl.addLayout(self.lista_fontes)
+        fl.addWidget(rotulo("Chamado e documento definem o serviço; o vídeo complementa com explicação e telas. "
+                            "Contradições entre as fontes viram perguntas.", "fraco", True))
+        self.cartao_fontes.setVisible(False)
+        cv.addWidget(self.cartao_fontes)
         cv.addWidget(self.op_sug)
         g = QGridLayout(); g.setHorizontalSpacing(16); g.setVerticalSpacing(6)
         g.addWidget(rotulo("Nome do serviço", "suave"), 0, 0)
@@ -588,9 +597,12 @@ class PaginaNovo(Pagina):
         g.setColumnStretch(0, 3); g.setColumnStretch(1, 2)
         cv.addSpacing(6); cv.addLayout(g)
         h = QHBoxLayout()
+        self.bt_mais = botao("Adicionar outra fonte", "mais", tam=14)
+        self.bt_mais.setToolTip("Guarda a fonte escolhida e deixa escolher mais uma (vídeo, link, chamado ou Word/PDF).")
+        self.bt_mais.clicked.connect(self._adicionar_fonte)
         self.bt = botao("Iniciar", "play", "primario", 14)
         self.bt.clicked.connect(self._iniciar)
-        h.addStretch(); h.addWidget(self.bt); cv.addSpacing(6); cv.addLayout(h)
+        h.addWidget(self.bt_mais); h.addStretch(); h.addWidget(self.bt); cv.addSpacing(6); cv.addLayout(h)
         self.v.addWidget(c)
 
         dica, dv = cartao("cartao_suave", 18)
@@ -686,42 +698,95 @@ class PaginaNovo(Pagina):
         if not self.nome.text().strip() and info.get("titulo"):
             self.nome.setText(info["titulo"][:80])
 
-    def _iniciar(self):
+    ROTULO_FONTE = {"video": ("Vídeo", "monitor"), "link": ("Link de vídeo", "link"),
+                    "chamado": ("Chamado", "chamado"), "documento": ("Documento", "documento")}
+
+    def _fonte_atual(self, avisar: bool = True) -> dict | None:
+        """A fonte escolhida na aba atual, ou None (com aviso, se pedido)."""
         atual = self.origens.currentWidget()
-        por_link = atual is self.link
         if atual is self.area_chamado:
-            origem = self.area_chamado.caminho
-            if not Path(origem).is_file():
-                QMessageBox.warning(self, "Chamado", "Escolha um arquivo de chamado válido.")
-                return
+            tipo, origem, ok, msg = "chamado", self.area_chamado.caminho, None, "Escolha um arquivo de chamado válido."
         elif atual is self.area_documento:
-            origem = self.area_documento.caminho
-            if not Path(origem).is_file():
-                QMessageBox.warning(self, "Documento", "Escolha um documento Word (.docx) ou PDF válido.")
-                return
-        elif por_link:
+            tipo, origem, ok, msg = "documento", self.area_documento.caminho, None, \
+                "Escolha um documento Word (.docx) ou PDF válido."
+        elif atual is self.link:
             origem = self.link.url.text().strip()
-            if not download.link_valido(origem):
-                QMessageBox.warning(self, "Link", "Informe o link completo do vídeo, começando com https://")
-                self.link.url.setFocus()
-                return
+            tipo, ok, msg = "link", download.link_valido(origem), "Informe o link completo do vídeo, começando com https://"
         else:
-            origem = self.area.caminho
-            if not Path(origem).is_file():
-                QMessageBox.warning(self, "Vídeo", "Escolha o vídeo do serviço.")
-                return
+            tipo, origem, ok, msg = "video", self.area.caminho, None, "Escolha o vídeo do serviço."
+        if ok is None:
+            ok = bool(origem) and Path(origem).is_file()
+        if not ok:
+            if avisar:
+                QMessageBox.warning(self, "Fonte", msg)
+            return None
+        return {"tipo": tipo, "origem": origem, "nome": origem if tipo == "link" else Path(origem).name}
+
+    def _limpar_aba_atual(self):
+        atual = self.origens.currentWidget()
+        (self.area_chamado if atual is self.area_chamado else self.area_documento if atual is self.area_documento
+         else self.link if atual is self.link else self.area).limpar()
+
+    def _adicionar_fonte(self):
+        f = self._fonte_atual()
+        if not f:
+            return
+        if any(x["tipo"] == f["tipo"] and x["origem"] == f["origem"] for x in self.fontes):
+            QMessageBox.information(self, "Fonte", "Essa fonte já está na lista.")
+            return
+        self.fontes.append(f)
+        self._limpar_aba_atual()
+        self._atualizar_fontes()
+
+    def _remover_fonte(self, i: int):
+        del self.fontes[i]
+        self._atualizar_fontes()
+
+    def _atualizar_fontes(self):
+        while self.lista_fontes.count():
+            w = self.lista_fontes.takeAt(0).widget()
+            if w:
+                w.hide(); w.setParent(None); w.deleteLater()
+        for i, f in enumerate(self.fontes):
+            linha = QWidget(); linha.setStyleSheet("background:transparent")
+            h = QHBoxLayout(linha); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(8)
+            rot, ic_nome = self.ROTULO_FONTE[f["tipo"]]
+            ic = QLabel(); ICONES.aplicar(ic, ic_nome, "destaque", 16); h.addWidget(ic)
+            t = rotulo(f"<b>{i + 1}. {rot}</b>  —  {__import__('html').escape(f['nome'])}"); t.setWordWrap(True)
+            h.addWidget(t, 1)
+            b = botao("", "lixeira", "icone", 15); b.setToolTip("Tirar da lista")
+            b.clicked.connect(lambda _=False, i=i: self._remover_fonte(i)); h.addWidget(b)
+            self.lista_fontes.addWidget(linha)
+        n = len(self.fontes)
+        self.cartao_fontes.setVisible(n > 0)
+        self.titulo_fontes.setText(f"Fontes deste serviço ({n})")
+        self.dica_fontes.setText("Escolha a próxima fonte acima e clique em \"Adicionar outra fonte\", ou clique em "
+                                 "Iniciar: a fonte que estiver escolhida acima também entra no serviço.")
+        self._atualizar_sugestoes()
+
+    def _atualizar_sugestoes(self, *_):
+        definicao = any(f["tipo"] in ("chamado", "documento") for f in self.fontes)
+        self.op_sug.setVisible(self.origens.currentIndex() in (2, 3) or definicao)
+
+    def _iniciar(self):
+        fontes = list(self.fontes)
+        atual = self._fonte_atual(avisar=not fontes)
+        if atual and not any(x["tipo"] == atual["tipo"] and x["origem"] == atual["origem"] for x in fontes):
+            fontes.append(atual)
+        if not fontes:
+            return
         if not self.nome.text().strip():
             QMessageBox.warning(self, "Nome", "Informe um nome para o serviço.")
             self.nome.setFocus()
             return
-        tipo = ("chamado" if atual is self.area_chamado else "documento" if atual is self.area_documento
-                else "link" if por_link else "arquivo")
-        self.criar.emit(origem, self.nome.text().strip(), self.solic.text().strip(), tipo,
-                        tipo in ("chamado", "documento") and self.sugestoes.isChecked())
+        definicao = any(f["tipo"] in ("chamado", "documento") for f in fontes)
+        self.criar.emit(fontes, self.nome.text().strip(), self.solic.text().strip(),
+                        definicao and self.sugestoes.isChecked())
 
     def limpar(self):
         self.area.limpar(); self.link.limpar(); self.area_chamado.limpar(); self.area_documento.limpar()
         self.nome.clear(); self.solic.clear()
+        self.fontes = []; self._atualizar_fontes()
         self.bt_arquivo.setChecked(True); self.origens.setCurrentIndex(0); self._dicas(0)
         self.op_sug.setVisible(False); self.sugestoes.setChecked(bool(self.cfg.chamado_sugestoes))
 
@@ -785,11 +850,15 @@ class PaginaProjeto(Pagina):
             partes.append(f"Fonte: arquivo do chamado ({p.chamado.name})")
         if p.tipo == "documento":
             partes.append(f"Fonte: documento ({p.documento_fonte.name})")
+        if p.tipo == "multiplo":
+            from .multiplas import ROTULOS
+            partes.append("Fontes: " + ", ".join(ROTULOS[f["tipo"]] for f in p.fontes))
         if p.dados.get("refazer"):
             r = p.dados["refazer"]
             partes.append(f"Refazendo ({Projeto.MODOS.get(r['modo'], r['modo']).lower()}): {r['instrucoes'][:60]}")
-        if p.tipo in ("chamado", "documento"):
-            partes.append("Sugestões da IA: " + ("ligadas" if p.sugestoes_ia else f"desligadas (fiel ao {p.tipo})"))
+        if p.tipo in ("chamado", "documento") or any(f["tipo"] in ("chamado", "documento") for f in p.fontes):
+            fiel = {"chamado": "ao chamado", "documento": "ao documento"}.get(p.tipo, "às fontes")
+            partes.append("Sugestões da IA: " + ("ligadas" if p.sugestoes_ia else f"desligadas (fiel {fiel})"))
         try:
             partes.append("Criado em " + datetime.fromisoformat(p.dados["criado_em"]).strftime("%d/%m/%Y %H:%M"))
         except (KeyError, ValueError):
@@ -1566,8 +1635,14 @@ class Janela(QMainWindow):
             return
         self.lista.clearSelection(); self.p_novo.limpar(); self.paginas.setCurrentWidget(self.p_novo)
 
-    def _criar(self, origem, nome, solic, tipo="arquivo", sugestoes=False):
+    def _criar(self, fontes, nome, solic, sugestoes=False):
         try:
+            if len(fontes) > 1:
+                self.projeto = Projeto.criar_multiplo(self.cfg.pasta_projetos, nome, fontes, solic, sugestoes)
+                self._carregar_lista(self.projeto.pasta)
+                self._executar()
+                return
+            tipo, origem = fontes[0]["tipo"], fontes[0]["origem"]
             if tipo == "chamado":
                 self.projeto = Projeto.criar_de_chamado(self.cfg.pasta_projetos, nome, origem, solic, sugestoes)
                 self.cfg.chamado_sugestoes = sugestoes; self.cfg.salvar()   # lembra a última escolha
@@ -1629,7 +1704,8 @@ class Janela(QMainWindow):
     def _refazer_analise(self):
         if not self.projeto or self._rodando():
             return
-        fonte = {"chamado": "o chamado", "documento": "o documento"}.get(self.projeto.tipo, "a transcrição do vídeo")
+        fonte = {"chamado": "o chamado", "documento": "o documento", "multiplo": "as fontes"}.get(
+            self.projeto.tipo, "a transcrição do vídeo")
         d = DialogoRefazer(fonte, self)
         if not d.exec():
             return

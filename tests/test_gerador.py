@@ -413,3 +413,102 @@ def test_figuras_com_nome_em_outro_formato(tmp_path):
                                  tmp_path / "doc.docx", avisos))
     assert len(d.inline_shapes) == sum(1 for p in an["passos"] if p["figura"]) - 1
     assert avisos and "sumiu.png" in avisos[0]
+
+
+# ---------------------------------------------------------------- documento Word / PDF
+@pytest.fixture
+def docx_servico(tmp_path) -> Path:
+    from docx.shared import Cm
+    telas = sorted((FIX / "telas").glob("*.png"))
+    d = Document()
+    d.add_heading("Detalhamento do serviço", 1)
+    d.add_paragraph("Propósito: Tornar obrigatório o campo Valor Frete no Romaneio de Entrega")
+    d.add_paragraph("Caminho: Expedição > Controle de Entregas > Movimentos > Romaneio de Entrega")
+    d.add_heading("Tela atual", 2)
+    d.add_picture(str(telas[2]), width=Cm(12))
+    d.add_paragraph("Ao clicar em OK sem Valor Frete, o sistema deve bloquear.", style="List Bullet")
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "Campo", "Regra"
+    t.cell(1, 0).text, t.cell(1, 1).text = "Valor Frete", "Obrigatório"
+    d.add_picture(str(telas[3]), width=Cm(12))
+    d.add_picture(str(telas[3]), width=Cm(12))           # repetida: entra uma vez só
+    arq = tmp_path / "servico.docx"
+    d.save(arq)
+    return arq
+
+
+def _pdf_texto(caminho: Path, linhas: list[str]):
+    """PDF mínimo de uma página com texto (sem depender de bibliotecas de escrita)."""
+    texto = " ".join(f"({l}) Tj 0 -16 Td" for l in linhas)
+    conteudo = f"BT /F1 12 Tf 50 750 Td {texto} ET".encode("latin-1")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(conteudo) + conteudo + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    out, pos = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        pos.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % p for p in pos)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    caminho.write_bytes(out)
+
+
+def test_documento_word_texto_imagens_e_campos(docx_servico, tmp_path):
+    from gerador import fonte_documento as fd
+    d = fd.extrair(docx_servico, tmp_path / "imgs")
+    assert d["tipo"] == "Word"
+    assert d["campos"]["caminho"] == "Expedição > Controle de Entregas > Movimentos > Romaneio de Entrega"
+    assert d["campos"]["proposito"].startswith("Tornar obrigatório")
+    t = d["texto"]
+    assert "# Detalhamento do serviço" in t and "## Tela atual" in t
+    assert "- Ao clicar em OK" in t and "| Valor Frete | Obrigatório |" in t
+    assert [i["arquivo"] for i in d["imagens"]] == ["imagem_01.png", "imagem_02.png"]   # repetida ignorada
+    assert t.index("[imagem anexada: telas_grade/imagem_01.png]") < t.index("- Ao clicar em OK")
+    assert (tmp_path / "imgs" / "imagem_02.png").exists()
+
+
+def test_documento_pdf_com_texto_e_escaneado(tmp_path):
+    from PIL import Image
+    from gerador import fonte_documento as fd
+    pdf = tmp_path / "texto.pdf"
+    _pdf_texto(pdf, ["Proposito: Exigir Centro de Custo", "Caminho: Financeiro > Titulos"] + ["linha de texto"] * 8)
+    d = fd.extrair(pdf, tmp_path / "a")
+    assert d["tipo"] == "PDF" and not d.get("digitalizado")
+    assert "Exigir Centro de Custo" in d["texto"] and d["campos"]["caminho"] == "Financeiro > Titulos"
+    esc = tmp_path / "escaneado.pdf"
+    tela = Image.open(next((FIX / "telas").glob("*.png"))).convert("RGB")
+    tela.save(esc, save_all=True, append_images=[tela.rotate(180)])
+    d = fd.extrair(esc, tmp_path / "b")
+    assert d["digitalizado"] and [i["arquivo"] for i in d["imagens"]] == ["pagina_01.png", "pagina_02.png"]
+    assert "[imagem anexada: telas_grade/pagina_01.png]" in d["texto"]
+
+
+def test_documento_formatos_invalidos(tmp_path):
+    from gerador import fonte_documento as fd
+    (tmp_path / "velho.doc").write_bytes(b"x")
+    with pytest.raises(fd.ErroDocumento, match="salve como .docx"):
+        fd.extrair(tmp_path / "velho.doc")
+    (tmp_path / "quebrado.pdf").write_bytes(b"nada")
+    with pytest.raises(fd.ErroDocumento):
+        fd.extrair(tmp_path / "quebrado.pdf")
+
+
+def test_pipeline_a_partir_de_documento(tmp_path, docx_servico, monkeypatch):
+    ia = IAFalsa()
+    monkeypatch.setattr(pipeline, "criar_provedor", lambda cfg: ia)
+    cfg = Config(pasta_projetos=str(tmp_path / "proj"))
+    p = Projeto.criar_de_documento(cfg.pasta_projetos, "Doc", str(docx_servico), "Bia")
+    assert p.tipo == "documento" and p.rotulo("transcrito") == "Texto do documento lido" and not p.sugestoes_ia
+    Pipeline(p, cfg).executar()                         # modo fiel: sem perguntas, direto ao Word
+    p = Projeto.abrir(p.pasta)
+    assert p.proxima_etapa() is None
+    pr = ia.chamadas[0]
+    assert "FIDELIDADE AO DOCUMENTO" in pr and "MODO: FIEL AO DOCUMENTO" in pr
+    assert "telas_grade/imagem_01.png" in pr and "| Valor Frete | Obrigatório |" in pr
+    abertura = (p.pasta / "saida" / "abertura.txt").read_text(encoding="utf-8")
+    assert "Caminho: Expedição > Controle de Entregas > Movimentos > Romaneio de Entrega" in abertura
+    assert "Solicitante: Bia" in abertura
+    d = Document(p.pasta / p.dados["documento"])
+    assert any("Documento servico.docx" in c.text for t in d.tables for r in t.rows for c in r.cells)

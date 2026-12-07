@@ -58,6 +58,21 @@ def _texto(trecho_html: str) -> str:
     return "\n".join(l for l in linhas if l and l != ".")
 
 
+ROTULOS_CAMPOS = (("Cliente", "cliente"), ("Caminho", "caminho"), ("App.", "app"),
+                  ("Solicitante", "solicitante"), ("Propósito", "proposito"),
+                  ("Descrição", "descricao"), ("Tem anexo?", "tem_anexo"))
+
+
+def extrair_campos(texto: str) -> dict:
+    """Linhas no padrão de abertura TID ("Propósito: …", "Caminho: …"): o rascunho já escrito."""
+    campos = {}
+    for rotulo, chave in ROTULOS_CAMPOS:
+        m = re.search(rf"^\s*{re.escape(rotulo)}\s*:\s*(.+)$", texto, flags=re.M)
+        if m and m.group(1).strip():
+            campos[chave] = m.group(1).strip()
+    return campos
+
+
 _IMG = re.compile(r'<img[^>]*src="data:image/([a-zA-Z]+);base64,([^"]+)"[^>]*>')
 
 
@@ -108,14 +123,7 @@ def extrair(arquivo: Path, pasta_imagens: Path | None = None) -> dict:
         uteis.append({"arquivo": nome, "largura": pil.width, "altura": pil.height,
                       "evento": eventos[im["evento"]]["titulo"]})
 
-    campos = {}
-    texto_todo = "\n".join(e["texto"] for e in eventos)
-    for rotulo, chave in (("Cliente", "cliente"), ("Caminho", "caminho"), ("App.", "app"),
-                          ("Solicitante", "solicitante"), ("Propósito", "proposito"),
-                          ("Descrição", "descricao"), ("Tem anexo?", "tem_anexo")):
-        m = re.search(rf"^{re.escape(rotulo)}\s*:\s*(.+)$", texto_todo, flags=re.M)
-        if m:
-            campos[chave] = m.group(1).strip()
+    campos = extrair_campos("\n".join(e["texto"] for e in eventos))
     if not eventos:
         raise ErroChamado("Nenhuma mensagem foi encontrada no chamado.")
     return {"numero": numero, "eventos": eventos, "imagens": uteis, "campos": campos}

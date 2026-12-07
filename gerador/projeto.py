@@ -98,6 +98,23 @@ class Projeto:
         return p
 
     @classmethod
+    def criar_de_documento(cls, pasta_base: str, nome: str, arquivo: str, solicitante: str = "",
+                           sugestoes: bool = False) -> "Projeto":
+        """Serviço a partir de um documento pronto (Word .docx ou PDF) com as alterações."""
+        pasta = cls._nova_pasta(pasta_base, nome)
+        (pasta / "video").rmdir()
+        (pasta / "documento").mkdir()
+        destino = pasta / "documento" / Path(arquivo).name
+        shutil.copy2(arquivo, destino)
+        dados = cls._dados(nome, solicitante)
+        dados["origem_documento"] = str(destino.relative_to(pasta))
+        dados["sugestoes_ia"] = bool(sugestoes)
+        dados["concluidas"] = ["importado"]
+        p = cls(pasta, dados)
+        p.salvar()
+        return p
+
+    @classmethod
     def criar_de_link(cls, pasta_base: str, nome: str, url: str, solicitante: str = "") -> "Projeto":
         """Serviço a partir de um link da web. O download é feito pela etapa 'importado'."""
         pasta = cls._nova_pasta(pasta_base, nome)
@@ -195,16 +212,33 @@ class Projeto:
         return self.pasta / rel if rel else None
 
     @property
+    def documento_fonte(self) -> Path | None:
+        rel = self.dados.get("origem_documento")
+        return self.pasta / rel if rel else None
+
+    @property
+    def sugestoes_ia(self) -> bool:
+        """Chamado/documento: a IA pode sugerir pontos além do que está escrito (padrão: não)."""
+        return bool(self.dados.get("sugestoes_ia", self.dados.get("chamado_sugestoes", False)))
+
+    @property
     def tipo(self) -> str:
-        """video (arquivo), link ou chamado."""
+        """video (arquivo), link, chamado ou documento (Word/PDF)."""
         if self.dados.get("origem_chamado"):
             return "chamado"
+        if self.dados.get("origem_documento"):
+            return "documento"
         return "link" if self.dados.get("origem_url") else "video"
 
     def rotulo(self, etapa: str) -> str:
         if self.tipo == "chamado":
             especiais = {"importado": "Chamado importado", "transcrito": "Histórico do chamado lido",
                          "telas": "Imagens do chamado extraídas"}
+            if etapa in especiais:
+                return especiais[etapa]
+        if self.tipo == "documento":
+            especiais = {"importado": "Documento importado", "transcrito": "Texto do documento lido",
+                         "telas": "Imagens do documento extraídas"}
             if etapa in especiais:
                 return especiais[etapa]
         return dict(ETAPAS)[etapa]

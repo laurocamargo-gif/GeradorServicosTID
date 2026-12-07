@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QRadioButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from . import __version__, chamado, download, marca, tema, video
+from . import __version__, chamado, download, fonte_documento, marca, tema, video
 from .config import Config
 from .documento import texto_abertura
 from .ia import ErroIA, criar_provedor
@@ -323,6 +323,33 @@ class AreaChamado(AreaVideo):
         self.t2.setText("<br>".join(linhas))
 
 
+class AreaDocumento(AreaVideo):
+    """Área para um documento pronto (Word .docx ou PDF) com as alterações."""
+    TITULO = "Arraste o documento aqui"
+    DICA = "ou clique para escolher  •  Word (.docx) ou PDF"
+    DIALOGO = "Documento do serviço"
+    FILTRO = "Documentos (*.docx *.pdf);;Todos (*.*)"
+    EXTENSOES = (".docx", ".pdf", ".doc")
+    ICONE = "documento"
+
+    def mostrar_documento(self, caminho: str, dados: dict | None, erro: str = ""):
+        import html as _html
+        self.caminho = caminho if dados else ""
+        self.img.clear()
+        ICONES.aplicar(self.img, "documento", "erro" if erro else "destaque", 34)
+        self.t1.setText(Path(caminho).name)
+        if erro:
+            self.t2.setText(f"<span style='color:{tema.T['erro']}'>{_html.escape(erro)}</span>")
+            return
+        linhas = [f"<b>{_html.escape(fonte_documento.resumo(dados))}</b>"]
+        if dados["campos"].get("caminho"):
+            linhas.append(_html.escape(dados["campos"]["caminho"]))
+        if dados.get("digitalizado"):
+            linhas.append("PDF sem texto: as páginas serão lidas como imagens")
+        linhas.append(f"<span style='color:{tema.T['fraco']}'>clique para trocar</span>")
+        self.t2.setText("<br>".join(linhas))
+
+
 class VerificadorLink(QObject):
     """Busca título/duração/miniatura do link em segundo plano (sem travar a tela)."""
     pronto = Signal(dict, str)        # (informações, erro)
@@ -511,16 +538,18 @@ class PaginaNovo(Pagina):
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
-        self.cabecalho("Novo serviço", "Escolha a fonte do serviço: um vídeo do computador, o link de um vídeo ou o "
-                       "arquivo do chamado. O programa prepara a abertura, a especificação e os testes.")
+        self.cabecalho("Novo serviço", "Escolha a fonte do serviço: um vídeo do computador, o link de um vídeo, o "
+                       "arquivo do chamado ou um documento Word/PDF. O programa prepara a abertura, "
+                       "a especificação e os testes.")
         c, cv = cartao(margem=24)
         seg = QFrame(); seg.setObjectName("segmentos")
         sh = QHBoxLayout(seg); sh.setContentsMargins(3, 3, 3, 3); sh.setSpacing(2)
         self.grupo = QButtonGroup(self)
-        self.bt_arquivo = botao("Arquivo do computador", "monitor", tam=15)
+        self.bt_arquivo = botao("Vídeo", "monitor", tam=15)
         self.bt_link = botao("Link da web", "link", tam=15)
-        self.bt_chamado = botao("Chamado (arquivo)", "chamado", tam=15)
-        for i, b in enumerate((self.bt_arquivo, self.bt_link, self.bt_chamado)):
+        self.bt_chamado = botao("Chamado", "chamado", tam=15)
+        self.bt_documento = botao("Word / PDF", "documento", tam=15)
+        for i, b in enumerate((self.bt_arquivo, self.bt_link, self.bt_chamado, self.bt_documento)):
             b.setObjectName("segmento"); b.setCheckable(True)
             self.grupo.addButton(b, i); sh.addWidget(b)
         self.bt_arquivo.setChecked(True)
@@ -530,7 +559,9 @@ class PaginaNovo(Pagina):
         self.area = AreaVideo(); self.area.escolhido.connect(self._escolher)
         self.link = PainelLink(cfg); self.link.verificado.connect(self._link_ok)
         self.area_chamado = AreaChamado(); self.area_chamado.escolhido.connect(self._escolher_chamado)
+        self.area_documento = AreaDocumento(); self.area_documento.escolhido.connect(self._escolher_documento)
         self.origens.addWidget(self.area); self.origens.addWidget(self.link); self.origens.addWidget(self.area_chamado)
+        self.origens.addWidget(self.area_documento)
         self.grupo.idClicked.connect(self.origens.setCurrentIndex)
         cv.addWidget(self.origens)
         # Só para chamado: deixar a IA sugerir pontos além do que está escrito
@@ -540,13 +571,13 @@ class PaginaNovo(Pagina):
         self.sugestoes.setStyleSheet("font-weight:600; background:transparent")
         self.sugestoes.setChecked(bool(cfg.chamado_sugestoes))
         sv.addWidget(self.sugestoes)
-        exp = rotulo("Desligado: a especificação fica fiel ao chamado, sem perguntas nem acréscimos.  "
+        exp = rotulo("Desligado: a especificação fica fiel ao chamado ou documento, sem perguntas nem acréscimos.  "
                      "Ligado: a IA também pergunta sobre lacunas e sugere casos de exceção nos testes "
-                     "(marcados como sugestão). A abertura sai do chamado nos dois casos.", "suave", True)
+                     "(marcados como sugestão). A abertura escrita na fonte é usada nos dois casos.", "suave", True)
         exp.setContentsMargins(26, 0, 0, 0); exp.setStyleSheet("background:transparent")
         sv.addWidget(exp)
         self.op_sug.setVisible(False)
-        self.grupo.idClicked.connect(lambda i: self.op_sug.setVisible(i == 2))
+        self.grupo.idClicked.connect(lambda i: self.op_sug.setVisible(i in (2, 3)))
         cv.addWidget(self.op_sug)
         g = QGridLayout(); g.setHorizontalSpacing(16); g.setVerticalSpacing(6)
         g.addWidget(rotulo("Nome do serviço", "suave"), 0, 0)
@@ -601,6 +632,10 @@ class PaginaNovo(Pagina):
             "•  Use o arquivo .txt exportado do sistema de chamados, sem alterar o conteúdo.\n"
             "•  O programa lê todas as mensagens, os comentários internos e as imagens anexadas.\n"
             "•  O que foi combinado com o cliente no chamado vira decisão registrada no documento."),
+        3: ("Sobre o documento Word ou PDF",
+            "•  Use um documento que já descreva as alterações (Word .docx ou PDF; .doc antigo: salve como .docx).\n"
+            "•  O programa lê o texto na ordem e aproveita as imagens do documento como figuras.\n"
+            "•  PDF escaneado (sem texto) também funciona: as páginas são lidas como imagens."),
     }
 
     def _dicas(self, i: int):
@@ -628,6 +663,25 @@ class PaginaNovo(Pagina):
         if not self.solic.text().strip() and c.get("solicitante"):
             self.solic.setText(c["solicitante"])
 
+    def _escolher_documento(self, arq: str):
+        if not Path(arq).is_file():
+            return
+        try:
+            dados = fonte_documento.extrair(Path(arq), None)
+        except fonte_documento.ErroDocumento as e:
+            self.area_documento.mostrar_documento(arq, None, str(e)); return
+        except Exception as e:
+            self.area_documento.mostrar_documento(arq, None, f"Não foi possível ler o arquivo: {e}"); return
+        self.area_documento.mostrar_documento(arq, dados)
+        c = dados["campos"]
+        if not self.nome.text().strip():
+            nome = c.get("proposito") or dados.get("titulo") or Path(arq).stem
+            if len(nome) > 90:
+                nome = nome[:90].rsplit(" ", 1)[0].rstrip(" ,;–-") + "…"
+            self.nome.setText(nome); self.nome.setCursorPosition(0)
+        if not self.solic.text().strip() and c.get("solicitante"):
+            self.solic.setText(c["solicitante"])
+
     def _link_ok(self, info: dict):
         if not self.nome.text().strip() and info.get("titulo"):
             self.nome.setText(info["titulo"][:80])
@@ -639,6 +693,11 @@ class PaginaNovo(Pagina):
             origem = self.area_chamado.caminho
             if not Path(origem).is_file():
                 QMessageBox.warning(self, "Chamado", "Escolha um arquivo de chamado válido.")
+                return
+        elif atual is self.area_documento:
+            origem = self.area_documento.caminho
+            if not Path(origem).is_file():
+                QMessageBox.warning(self, "Documento", "Escolha um documento Word (.docx) ou PDF válido.")
                 return
         elif por_link:
             origem = self.link.url.text().strip()
@@ -655,12 +714,14 @@ class PaginaNovo(Pagina):
             QMessageBox.warning(self, "Nome", "Informe um nome para o serviço.")
             self.nome.setFocus()
             return
-        tipo = "chamado" if atual is self.area_chamado else ("link" if por_link else "arquivo")
+        tipo = ("chamado" if atual is self.area_chamado else "documento" if atual is self.area_documento
+                else "link" if por_link else "arquivo")
         self.criar.emit(origem, self.nome.text().strip(), self.solic.text().strip(), tipo,
-                        tipo == "chamado" and self.sugestoes.isChecked())
+                        tipo in ("chamado", "documento") and self.sugestoes.isChecked())
 
     def limpar(self):
-        self.area.limpar(); self.link.limpar(); self.area_chamado.limpar(); self.nome.clear(); self.solic.clear()
+        self.area.limpar(); self.link.limpar(); self.area_chamado.limpar(); self.area_documento.limpar()
+        self.nome.clear(); self.solic.clear()
         self.bt_arquivo.setChecked(True); self.origens.setCurrentIndex(0); self._dicas(0)
         self.op_sug.setVisible(False); self.sugestoes.setChecked(bool(self.cfg.chamado_sugestoes))
 
@@ -722,7 +783,10 @@ class PaginaProjeto(Pagina):
             partes.append(f"Vídeo via link ({urlparse(p.origem_url).netloc})")
         if p.tipo == "chamado":
             partes.append(f"Fonte: arquivo do chamado ({p.chamado.name})")
-            partes.append("Sugestões da IA: " + ("ligadas" if p.dados.get("chamado_sugestoes") else "desligadas (fiel ao chamado)"))
+        if p.tipo == "documento":
+            partes.append(f"Fonte: documento ({p.documento_fonte.name})")
+        if p.tipo in ("chamado", "documento"):
+            partes.append("Sugestões da IA: " + ("ligadas" if p.sugestoes_ia else f"desligadas (fiel ao {p.tipo})"))
         try:
             partes.append("Criado em " + datetime.fromisoformat(p.dados["criado_em"]).strftime("%d/%m/%Y %H:%M"))
         except (KeyError, ValueError):
@@ -931,7 +995,7 @@ class PaginaVazia(Pagina):
         ic = QLabel(); ic.setAlignment(Qt.AlignCenter); ICONES.aplicar(ic, "video", "suave", 48)
         self.v.addWidget(ic)
         t = rotulo("Nenhum serviço selecionado", "titulo_cartao"); t.setAlignment(Qt.AlignCenter); self.v.addWidget(t)
-        s = rotulo("Escolha um serviço na lista ou comece um novo a partir de um vídeo, de um link ou de um chamado.", "suave"); s.setAlignment(Qt.AlignCenter)
+        s = rotulo("Escolha um serviço na lista ou comece um novo a partir de um vídeo, de um link, de um chamado ou de um documento.", "suave"); s.setAlignment(Qt.AlignCenter)
         self.v.addWidget(s)
         h = QHBoxLayout(); b = botao("Novo serviço", "mais", "primario", 15); b.clicked.connect(self.novo)
         h.addStretch(); h.addWidget(b); h.addStretch(); self.v.addLayout(h)
@@ -1365,6 +1429,9 @@ class Janela(QMainWindow):
             if tipo == "chamado":
                 self.projeto = Projeto.criar_de_chamado(self.cfg.pasta_projetos, nome, origem, solic, sugestoes)
                 self.cfg.chamado_sugestoes = sugestoes; self.cfg.salvar()   # lembra a última escolha
+            elif tipo == "documento":
+                self.projeto = Projeto.criar_de_documento(self.cfg.pasta_projetos, nome, origem, solic, sugestoes)
+                self.cfg.chamado_sugestoes = sugestoes; self.cfg.salvar()
             elif tipo == "link":
                 self.projeto = Projeto.criar_de_link(self.cfg.pasta_projetos, nome, origem, solic)
             else:

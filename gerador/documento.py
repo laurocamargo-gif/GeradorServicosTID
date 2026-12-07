@@ -278,6 +278,8 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
         ["Solicitante", an["abertura"]["solicitante"]],
         ["Origem", (f"Chamado {info_video.get('numero') or ''} ({info_video.get('nome_arquivo', '')})"
                     if info_video.get("tipo") == "chamado" else
+                    f"Documento {info_video.get('nome_arquivo', '')}"
+                    if info_video.get("tipo") == "documento" else
                     f"Vídeo explicativo ({_mmss(info_video.get('duracao', 0))}) — {info_video.get('nome_video', '')}")],
         ["Data", date.today().strftime("%d/%m/%Y")],
         ["Status", "Rascunho — com pontos em aberto" if pend else "Pronto para revisão"],

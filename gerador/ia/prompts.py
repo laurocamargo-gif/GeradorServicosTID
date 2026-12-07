@@ -225,3 +225,62 @@ Respostas:
 {resp}
 
 Responda apenas com o JSON atualizado no formato pedido."""
+
+
+# ------------------------------------------------------------------ refazer uma análise
+INSTRUCOES_REFAZER = """
+INSTRUÇÕES DO USUÁRIO PARA ESTA NOVA VERSÃO (têm prioridade sobre o resto, exceto inventar o que a fonte não diz):
+{instrucoes}
+"""
+
+RESUMO_MUDANCAS = """
+"resumo_mudancas": descreva o que mudou em relação à versão anterior, em até 6 linhas curtas começando
+com "- " (ex.: "- Removida a RN04 (desempate por sequência)", "- Incluídos CT08 e CT09 de cancelamento").
+Cite os IDs (RNxx, CAxx, CTxx) quando ajudar. Se algo pedido não pôde ser feito, diga por quê.
+"""
+
+
+def _resumo_versao(an: dict) -> dict:
+    """Versão anterior reduzida ao essencial, para comparar sem repetir o JSON inteiro."""
+    return {
+        "titulo": an.get("titulo"), "abertura": an.get("abertura"),
+        "regras": an.get("regras"),
+        "criterios": [{"id": c["id"], "titulo": c["titulo"]} for c in an.get("criterios", [])],
+        "casos_teste": [{"id": c["id"], "cenario": c["cenario"]} for c in an.get("casos_teste", [])],
+        "passos": [p.get("texto") for p in an.get("passos", [])],
+    }
+
+
+def bloco_refazer(instrucoes: str, anterior: dict | None) -> str:
+    """Acrescentado ao prompt da análise quando o usuário pede para refazer do zero."""
+    ant = (f"\nVersão anterior (só para comparar e escrever o resumo de mudanças; NÃO a copie, refaça a "
+           f"análise a partir da fonte):\n{json.dumps(_resumo_versao(anterior), ensure_ascii=False, indent=1)}\n"
+           if anterior else "")
+    return (INSTRUCOES_REFAZER.format(instrucoes=instrucoes.strip()) + ant + RESUMO_MUDANCAS
+            + "\nResponda apenas com o JSON no formato pedido (inclui \"resumo_mudancas\").")
+
+
+def ajuste(analise: dict, instrucoes: str, telas: list[dict], solicitante: str,
+           fonte_chamado: bool = False, fonte_documento: bool = False) -> str:
+    """Ajusta a especificação atual seguindo as instruções, mudando só o que foi pedido."""
+    lista = "\n".join(f"- telas_grade/{t['arquivo']}" for t in telas) or "(sem telas)"
+    fidelidade = (FIDELIDADE_CHAMADO if fonte_chamado else "") + (FIDELIDADE_DOCUMENTO if fonte_documento else "")
+    return f"""Você é analista de sistemas da TID Software. Abaixo está a especificação atual de um serviço
+(JSON) e instruções do usuário para ajustá-la.
+
+Como ajustar:
+- Aplique as instruções. Altere SOMENTE o que for pedido ou o que decorrer diretamente disso
+  (ex.: removeu uma regra → ajuste os critérios e testes que dependiam dela).
+- Todo o resto deve ficar igual: mesmo texto, mesmos IDs, mesmas figuras (tela, recorte e destaques).
+  Renumere IDs apenas se itens forem incluídos ou removidos.
+- "perguntas" deve ficar vazia; mantenha "decisoes" e acrescente uma decisão se a instrução registrar uma.
+- Solicitante: {solicitante or "[informar]"}.
+- Se a instrução tratar de uma figura (destaque, recorte, trocar a tela), as telas disponíveis estão
+  listadas abaixo (abra com a ferramenta Read as que precisar; pixels da imagem original, régua a cada 100 px):
+{lista}
+{fidelidade}{INSTRUCOES_REFAZER.format(instrucoes=instrucoes.strip())}
+Especificação atual (JSON):
+{json.dumps(analise, ensure_ascii=False, indent=1)}
+{RESUMO_MUDANCAS}
+{PADRAO_TID}
+Responda apenas com o JSON completo e atualizado no formato pedido (inclui "resumo_mudancas")."""

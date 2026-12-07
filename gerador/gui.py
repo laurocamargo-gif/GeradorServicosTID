@@ -785,6 +785,9 @@ class PaginaProjeto(Pagina):
             partes.append(f"Fonte: arquivo do chamado ({p.chamado.name})")
         if p.tipo == "documento":
             partes.append(f"Fonte: documento ({p.documento_fonte.name})")
+        if p.dados.get("refazer"):
+            r = p.dados["refazer"]
+            partes.append(f"Refazendo ({Projeto.MODOS.get(r['modo'], r['modo']).lower()}): {r['instrucoes'][:60]}")
         if p.tipo in ("chamado", "documento"):
             partes.append("Sugestões da IA: " + ("ligadas" if p.sugestoes_ia else f"desligadas (fiel ao {p.tipo})"))
         try:
@@ -907,6 +910,9 @@ class PaginaPerguntas(Pagina):
 
 class PaginaResultado(Pagina):
     refazer = Signal(str)
+    refazer_analise = Signal()
+    abrir_versao = Signal(int)
+    usar_versao = Signal(int)
     copiado = Signal()
     abrir_doc = Signal()
     abrir_pasta = Signal()
@@ -916,10 +922,22 @@ class PaginaResultado(Pagina):
         super().__init__()
         cab = QHBoxLayout()
         self.titulo = rotulo("", "titulo", True); cab.addWidget(self.titulo, 1)
+        self.chip_versao = chip("", "neutro"); cab.addWidget(self.chip_versao, 0, Qt.AlignVCenter)
         cab.addWidget(chip("Concluído", "ok"), 0, Qt.AlignVCenter)
         cab.addWidget(botao_excluir(self.excluir), 0, Qt.AlignVCenter)
         self.v.addLayout(cab)
         self.sub = rotulo("", "subtitulo", True); self.v.addWidget(self.sub)
+
+        self.mudou, mv = cartao("cartao_suave", 16)
+        mh = QHBoxLayout(); ic = QLabel(); ICONES.aplicar(ic, "refazer", "destaque", 18)
+        mh.addWidget(ic, 0, Qt.AlignTop)
+        self.mudou_titulo = rotulo("", "titulo_cartao"); mh.addWidget(self.mudou_titulo, 1)
+        mv.addLayout(mh)
+        self.mudou_texto = rotulo("", quebra=True); self.mudou_texto.setTextFormat(Qt.PlainText)
+        self.mudou_texto.setTextInteractionFlags(Qt.TextSelectableByMouse); mv.addWidget(self.mudou_texto)
+        self.mudou_instr = rotulo("", "suave", True); self.mudou_instr.setTextFormat(Qt.PlainText)
+        mv.addWidget(self.mudou_instr)
+        self.v.addWidget(self.mudou)
 
         c, cv = cartao(margem=22)
         h = QHBoxLayout()
@@ -942,7 +960,7 @@ class PaginaResultado(Pagina):
         self.nome_doc = rotulo("", "suave", True); tv.addWidget(self.nome_doc)
         h.addLayout(tv, 1)
         acoes = QVBoxLayout(); acoes.setSpacing(0)
-        b = botao("Gerar o Word novamente", "refazer", "fantasma"); b.clicked.connect(lambda: self.refazer.emit("documento"))
+        b = botao("Gerar o Word novamente", "documento", "fantasma"); b.clicked.connect(lambda: self.refazer.emit("documento"))
         acoes.addWidget(b, 0, Qt.AlignRight)
         self.bt_perg = botao("Revisar respostas", "salvar", "fantasma")
         self.bt_perg.clicked.connect(lambda: self.refazer.emit("respondido"))
@@ -962,10 +980,47 @@ class PaginaResultado(Pagina):
         b = botao("Abrir documento", "documento", "primario", 15); b.clicked.connect(self.abrir_doc); h.addWidget(b)
         b = botao("Abrir pasta", "pasta", tam=15); b.clicked.connect(self.abrir_pasta); h.addWidget(b)
         h.addStretch()
+        b = botao("Refazer análise…", "refazer", tam=15); b.clicked.connect(self.refazer_analise); h.addWidget(b)
+        b.setToolTip("Passe instruções à IA para ajustar ou refazer a análise. A versão atual fica guardada.")
         cv.addSpacing(4); cv.addLayout(h)
         self.v.addWidget(c)
+
+        self.cartao_versoes, vv = cartao(margem=22)
+        vv.addWidget(rotulo("Versões", "titulo_cartao"))
+        vv.addWidget(rotulo("Cada refação gera uma nova versão. Você pode abrir ou voltar a usar qualquer uma.",
+                            "suave", True))
+        self.lista_versoes = QVBoxLayout(); self.lista_versoes.setSpacing(6)
+        vv.addLayout(self.lista_versoes)
+        self.v.addWidget(self.cartao_versoes)
         self.v.addStretch()
         self.projeto = None
+
+    def _mostrar_versoes(self, p: Projeto):
+        while self.lista_versoes.count():
+            w = self.lista_versoes.takeAt(0).widget()
+            if w:
+                w.hide(); w.setParent(None); w.deleteLater()
+        for v in reversed(p.versoes):
+            f, fv = cartao("cartao_suave", 12); fv.setSpacing(2)
+            h = QHBoxLayout(); h.setSpacing(8)
+            try:
+                quando = datetime.fromisoformat(v["criado_em"]).strftime("%d/%m/%Y %H:%M")
+            except (KeyError, ValueError):
+                quando = ""
+            t = rotulo(f"<b>v{v['n']}</b>  ·  {Projeto.MODOS.get(v['modo'], v['modo'])}  ·  {quando}")
+            t.setStyleSheet("background:transparent"); h.addWidget(t, 1)
+            if v["n"] == p.versao_atual:
+                h.addWidget(chip("atual", "ok"), 0, Qt.AlignVCenter)
+            else:
+                bu = botao("Usar esta versão", None, "fantasma"); bu.clicked.connect(lambda _=False, n=v["n"]: self.usar_versao.emit(n))
+                h.addWidget(bu)
+            ba = botao("Abrir", "documento", "fantasma"); ba.clicked.connect(lambda _=False, n=v["n"]: self.abrir_versao.emit(n))
+            h.addWidget(ba)
+            fv.addLayout(h)
+            if v.get("instrucoes"):
+                i = rotulo("Instruções: " + v["instrucoes"], "suave", True); i.setTextFormat(Qt.PlainText)
+                i.setStyleSheet("background:transparent"); fv.addWidget(i)
+            self.lista_versoes.addWidget(f)
 
     def mostrar(self, p: Projeto):
         self.projeto = p
@@ -978,6 +1033,19 @@ class PaginaResultado(Pagina):
         for chave, n in self.numeros.items():
             n.setText(str(len(an.get(chave, []))))
         self.bt_perg.setVisible(bool((p.ler_json("ia/analise_inicial.json") or {}).get("perguntas")))
+        atual = next((v for v in p.versoes if v["n"] == p.versao_atual), None)
+        self.chip_versao.setVisible(bool(atual))
+        if atual:
+            self.chip_versao.setText(f"Versão {atual['n']}")
+        refeita = bool(atual and atual["modo"] in ("ajuste", "zero"))
+        self.mudou.setVisible(refeita)
+        if refeita:
+            self.mudou_titulo.setText(f"O que mudou na versão {atual['n']} "
+                                      f"({Projeto.MODOS[atual['modo']].lower()})")
+            self.mudou_texto.setText(atual.get("resumo") or "A IA não informou o resumo das mudanças.")
+            self.mudou_instr.setText("Instruções: " + atual.get("instrucoes", ""))
+        self.cartao_versoes.setVisible(len(p.versoes) >= 2)
+        self._mostrar_versoes(p)
 
     def _copiar(self):
         QGuiApplication.clipboard().setText(self.texto.toPlainText())
@@ -1216,6 +1284,77 @@ class DialogoConfig(QDialog):
         self.accept()
 
 
+class DialogoRefazer(QDialog):
+    """Instruções para a IA refazer a análise: ajustar a atual ou refazer do zero."""
+
+    ATALHOS = (
+        ("Mais testes de exceção", "Inclua casos de teste de exceção e de limite para o que a fonte define."),
+        ("Texto mais enxuto", "Deixe a descrição, as regras e os testes mais enxutos, sem perder informação."),
+        ("Não acrescentar nada", "Remova tudo o que não estiver explicitamente na fonte (vídeo, chamado ou documento)."),
+        ("Corrigir o caminho", "Corrija o caminho para: "),
+    )
+
+    def __init__(self, fonte: str, pai=None):
+        super().__init__(pai)
+        self.setWindowTitle("Refazer análise")
+        self.setMinimumSize(640, 640)
+        raiz = QVBoxLayout(self); raiz.setContentsMargins(0, 0, 0, 0)
+        conteudo = QWidget(); conteudo.setObjectName("dialogo")
+        v = QVBoxLayout(conteudo); v.setContentsMargins(28, 24, 28, 12); v.setSpacing(10)
+        v.addWidget(rotulo("Refazer análise", "titulo_cartao"))
+        v.addWidget(rotulo("Diga à IA o que mudar. A versão atual fica guardada e você pode voltar a ela "
+                           "quando quiser.", "suave", True))
+        self.op_ajuste = OpcaoIA("Ajustar a análise atual (recomendado)",
+                                 "A IA muda só o que você pedir e mantém o resto. Mais rápido e mais barato.")
+        self.op_zero = OpcaoIA("Refazer do zero",
+                               f"A IA lê de novo {fonte} e as telas e refaz toda a análise com as suas instruções. "
+                               "Use quando a análise saiu muito fora.")
+        grupo = QButtonGroup(self)
+        for op in (self.op_ajuste, self.op_zero):
+            grupo.addButton(op.radio); op.campos.setVisible(False); v.addWidget(op)
+        self.op_ajuste.radio.setChecked(True)
+        v.addSpacing(4)
+        v.addWidget(rotulo("Instruções para a IA", "suave"))
+        self.instr = QPlainTextEdit(); self.instr.setMinimumHeight(130)
+        self.instr.setPlaceholderText("Ex.: Remova a regra RN04. O botão também deve ficar disponível na alteração do "
+                                      "pedido. Use o termo \"Valor Frete\" em vez de \"frete\".")
+        v.addWidget(self.instr)
+        v.addWidget(rotulo("Atalhos (acrescentam o texto às instruções, que você pode editar):", "fraco"))
+        at = QGridLayout(); at.setHorizontalSpacing(8); at.setVerticalSpacing(6)
+        for i, (rot, texto) in enumerate(self.ATALHOS):
+            b = botao(rot, "mais", tam=13); b.clicked.connect(lambda _=False, t=texto: self._atalho(t))
+            b.setToolTip(texto)
+            at.addWidget(b, i // 2, i % 2)
+        v.addLayout(at)
+        v.addStretch()
+        raiz.addWidget(conteudo, 1)
+        rod = QHBoxLayout(); rod.setContentsMargins(28, 10, 28, 20); rod.addStretch()
+        bc = botao("Cancelar"); bc.clicked.connect(self.reject)
+        bo = botao("Refazer", "refazer", "primario", 15); bo.clicked.connect(self._ok)
+        rod.addWidget(bc); rod.addWidget(bo)
+        raiz.addLayout(rod)
+
+    def _atalho(self, texto: str):
+        atual = self.instr.toPlainText().rstrip()
+        self.instr.setPlainText((atual + "\n" if atual else "") + texto)
+        c = self.instr.textCursor(); c.movePosition(c.MoveOperation.End); self.instr.setTextCursor(c)
+        self.instr.setFocus()
+
+    @property
+    def modo(self) -> str:
+        return "zero" if self.op_zero.radio.isChecked() else "ajuste"
+
+    @property
+    def instrucoes(self) -> str:
+        return self.instr.toPlainText().strip()
+
+    def _ok(self):
+        if len(self.instrucoes) < 5:
+            QMessageBox.warning(self, "Refazer análise", "Escreva as instruções para a IA.")
+            self.instr.setFocus(); return
+        self.accept()
+
+
 # ====================================================================== janela
 class Janela(QMainWindow):
     def __init__(self):
@@ -1286,6 +1425,9 @@ class Janela(QMainWindow):
         self.p_res.abrir_doc.connect(lambda: abrir_arquivo(self.projeto.pasta / self.projeto.dados["documento"]))
         self.p_res.abrir_pasta.connect(lambda: abrir_arquivo(self.projeto.pasta))
         self.p_res.excluir.connect(lambda: self._excluir())
+        self.p_res.refazer_analise.connect(self._refazer_analise)
+        self.p_res.abrir_versao.connect(self._abrir_versao)
+        self.p_res.usar_versao.connect(self._usar_versao)
         for p in (self.p_vazia, self.p_novo, self.p_proj, self.p_perg, self.p_res):
             self.paginas.addWidget(p)
         corpo.addWidget(self.paginas, 1)
@@ -1473,7 +1615,8 @@ class Janela(QMainWindow):
         elif status == "erro":
             QMessageBox.warning(self, "Erro", f"{msg}\n\nO progresso até aqui foi salvo.")
         elif status == "ok":
-            self.toast.mostrar("Documentação gerada")
+            v = self.projeto.versoes[-1] if self.projeto.versoes else None
+            self.toast.mostrar(f"Versão {v['n']} gerada" if v and v["n"] > 1 else "Documentação gerada")
 
     def _respostas(self, resp: dict, finalizar: bool):
         Pipeline(self.projeto, self.cfg).salvar_respostas(resp, finalizar)
@@ -1482,6 +1625,40 @@ class Janela(QMainWindow):
             self._executar()
         else:
             self.toast.mostrar("Respostas salvas — continue quando quiser")
+
+    def _refazer_analise(self):
+        if not self.projeto or self._rodando():
+            return
+        fonte = {"chamado": "o chamado", "documento": "o documento"}.get(self.projeto.tipo, "a transcrição do vídeo")
+        d = DialogoRefazer(fonte, self)
+        if not d.exec():
+            return
+        try:
+            self.projeto.preparar_refazer(d.modo, d.instrucoes)
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(self, "Refazer análise", f"Não foi possível preparar a refação: {e}")
+            return
+        self._carregar_lista(self.projeto.pasta)
+        self._executar()
+
+    def _abrir_versao(self, n: int):
+        v = next((v for v in self.projeto.versoes if v["n"] == n), None)
+        if v:
+            abrir_arquivo(self.projeto.pasta / v["documento"])
+
+    def _usar_versao(self, n: int):
+        if QMessageBox.question(self, "Versões", f"Voltar a usar a versão {n}? O texto de abertura e o "
+                                "documento passam a ser os dela. As outras versões continuam guardadas.") != QMessageBox.Yes:
+            return
+        try:
+            self.projeto.restaurar_versao(n)
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(self, "Versões", f"Não foi possível voltar à versão {n}: {e}")
+            return
+        self.projeto = Projeto.abrir(self.projeto.pasta)
+        self._carregar_lista(self.projeto.pasta)
+        self._mostrar_projeto()
+        self.toast.mostrar(f"Usando a versão {n}")
 
     def _refazer(self, etapa: str):
         if not self.projeto:

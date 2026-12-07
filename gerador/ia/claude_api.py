@@ -147,6 +147,7 @@ class ClaudeAPI(ProvedorIA):
         nomes = list(dict.fromkeys(_IMAGEM.findall(prompt)))
         texto = prompt.replace("Abra TODAS com a ferramenta Read antes de responder:",
                                "Elas estão anexadas a esta mensagem, cada uma depois do seu nome:")
+        texto = texto.replace("(abra com a ferramenta Read as que precisar;", "(elas estão anexadas a esta mensagem;")
         blocos = [{"type": "text", "text": texto}]
         for nome in nomes:
             arq = pasta / nome

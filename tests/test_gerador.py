@@ -512,3 +512,88 @@ def test_pipeline_a_partir_de_documento(tmp_path, docx_servico, monkeypatch):
     assert "Solicitante: Bia" in abertura
     d = Document(p.pasta / p.dados["documento"])
     assert any("Documento servico.docx" in c.text for t in d.tables for r in t.rows for c in r.cells)
+
+
+# ---------------------------------------------------------------- refazer análise e versões
+class IARefazer(ProvedorIA):
+    """Devolve a análise de exemplo; nas refações, muda o título e informa o resumo."""
+    nome = "falsa"
+
+    def __init__(self):
+        self.chamadas = []
+
+    def verificar(self):
+        return "ok"
+
+    def gerar_json(self, prompt, esquema, pasta_trabalho, log):
+        self.chamadas.append(prompt)
+        an = json.loads((FIX / "ia" / "analise_final.json").read_text(encoding="utf-8"))
+        an["perguntas"] = []
+        if "resumo_mudancas" in esquema["properties"]:
+            an["titulo"] = f"Versão refeita {len(self.chamadas)}"
+            an["regras"] = an["regras"][:2]
+            an["resumo_mudancas"] = "- Mantidas só RN01 e RN02"
+        return an
+
+
+@pytest.fixture
+def servico_pronto(tmp_path, arquivo_chamado, monkeypatch):
+    ia = IARefazer()
+    monkeypatch.setattr(pipeline, "criar_provedor", lambda cfg: ia)
+    cfg = Config(pasta_projetos=str(tmp_path / "proj"))
+    p = Projeto.criar_de_chamado(cfg.pasta_projetos, "Chamado 99999", str(arquivo_chamado), "")
+    Pipeline(p, cfg).executar()
+    return Projeto.abrir(p.pasta), cfg, ia
+
+
+def test_primeira_geracao_cria_versao_original(servico_pronto):
+    p, cfg, ia = servico_pronto
+    assert [v["modo"] for v in p.versoes] == ["original"] and p.versao_atual == 1
+    assert (p.pasta / p.versoes[0]["documento"]).exists()
+    Pipeline(p, cfg).gerar_documento()                 # gerar o Word de novo não cria versão
+    assert len(Projeto.abrir(p.pasta).versoes) == 1
+
+
+@pytest.mark.parametrize("modo", ["ajuste", "zero"])
+def test_refazer_cria_nova_versao_com_resumo(servico_pronto, modo):
+    p, cfg, ia = servico_pronto
+    p.preparar_refazer(modo, "Deixe só as duas primeiras regras.")
+    assert p.proxima_etapa() == ("refinado" if modo == "ajuste" else "analisado")
+    Pipeline(p, cfg).executar()
+    p = Projeto.abrir(p.pasta)
+    assert p.proxima_etapa() is None and "refazer" not in p.dados
+    v = p.versoes[-1]
+    assert (v["n"], v["modo"], p.versao_atual) == (2, modo, 2)
+    assert v["instrucoes"] == "Deixe só as duas primeiras regras." and v["resumo"] == "- Mantidas só RN01 e RN02"
+    assert len(p.ler_json("ia/analise_final.json")["regras"]) == 2
+    assert "resumo_mudancas" not in p.ler_json("ia/analise_final.json")
+    prompt = ia.chamadas[-1]
+    assert "Deixe só as duas primeiras regras." in prompt and "FIDELIDADE AO CHAMADO" in prompt
+    if modo == "ajuste":
+        assert "Especificação atual (JSON)" in prompt and "Histórico do chamado" not in prompt
+    else:
+        assert "Histórico do chamado" in prompt and "Versão anterior" in prompt
+    # a abertura literal do chamado continua valendo (a instrução não fala dela)
+    assert "Propósito: Avisar quando o Centro de Custo" in (p.pasta / "saida" / "abertura.txt").read_text(encoding="utf-8")
+
+
+def test_voltar_para_versao_anterior(servico_pronto):
+    p, cfg, ia = servico_pronto
+    original = p.ler_json("ia/analise_final.json")
+    p.preparar_refazer("ajuste", "Encurte.")
+    Pipeline(p, cfg).executar()
+    p = Projeto.abrir(p.pasta)
+    assert p.ler_json("ia/analise_final.json") != original
+    p.restaurar_versao(1)
+    p = Projeto.abrir(p.pasta)
+    assert p.versao_atual == 1 and p.ler_json("ia/analise_final.json") == original
+    assert (p.pasta / p.dados["documento"]).exists() and len(p.versoes) == 2
+
+
+def test_servico_antigo_ganha_versao_original_ao_refazer(servico_pronto):
+    p, cfg, ia = servico_pronto
+    shutil.rmtree(p.pasta / "versoes")
+    p.dados.pop("versoes"); p.dados.pop("versao_atual"); p.salvar()   # como um serviço anterior ao recurso
+    p.preparar_refazer("ajuste", "Encurte.")
+    Pipeline(p, cfg).executar()
+    assert [v["modo"] for v in Projeto.abrir(p.pasta).versoes] == ["original", "ajuste"]

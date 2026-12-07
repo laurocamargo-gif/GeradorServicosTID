@@ -113,3 +113,18 @@ ANALISE = {
                  "criterios", "precondicao_testes", "casos_teste", "perguntas", "decisoes"],
     "additionalProperties": False,
 }
+
+
+def _com_resumo(base: dict) -> dict:
+    import copy
+    s = copy.deepcopy(base)
+    s["properties"]["resumo_mudancas"] = {
+        "type": "string",
+        "description": "O que mudou em relação à versão anterior, em até 6 linhas curtas começando com '- '",
+    }
+    s["required"] = s["required"] + ["resumo_mudancas"]
+    return s
+
+
+# Usado ao refazer uma análise: o mesmo formato, mais o resumo do que mudou.
+ANALISE_COM_RESUMO = _com_resumo(ANALISE)

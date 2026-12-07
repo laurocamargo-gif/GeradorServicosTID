@@ -658,3 +658,42 @@ def test_varias_fontes_com_link_retoma_download(tmp_path, servidor_video, docx_s
 def test_varias_fontes_pede_ao_menos_duas(tmp_path, docx_servico):
     with pytest.raises(ValueError):
         Projeto.criar_multiplo(str(tmp_path), "x", [{"tipo": "documento", "origem": str(docx_servico)}])
+
+
+# ---------------------------------------------------------------- estabilidade da interface
+def test_progresso_atualiza_a_tela_so_na_thread_principal(tmp_path, video_sintetico, monkeypatch):
+    """Regressão: uma lambda ligada ao sinal de progresso redesenhava a tela a partir da thread de
+    processamento, o que fecha o programa de forma aleatória no Windows."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from PySide6.QtCore import QThread
+    from PySide6.QtWidgets import QApplication
+    from gerador import gui
+
+    class PipelineFalso:
+        def __init__(self, projeto, cfg, aviso):
+            self.aviso = aviso
+        def executar(self):
+            for i in range(20):
+                self.aviso("Transcrevendo o áudio…", i / 20)
+        def cancelar(self):
+            pass
+
+    monkeypatch.setattr(gui, "Pipeline", PipelineFalso)
+    app = QApplication.instance() or QApplication([])
+    Config(pasta_projetos=str(tmp_path / "proj")).salvar()
+    w = gui.Janela()
+    principal = QThread.currentThread()
+    threads = []
+    original = w.p_proj.mostrar
+    monkeypatch.setattr(w.p_proj, "mostrar", lambda *a, **k: (threads.append(QThread.currentThread()), original(*a, **k)))
+    w.projeto = Projeto.criar(str(tmp_path / "proj"), "Teste", str(video_sintetico))
+    w._executar()
+    import time
+    limite = time.time() + 10
+    while w._rodando() and time.time() < limite:
+        app.processEvents(); time.sleep(0.01)
+    assert not w._rodando() and threads
+    assert all(t is principal for t in threads)
+    w.close()

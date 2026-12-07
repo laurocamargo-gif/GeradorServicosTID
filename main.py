@@ -41,8 +41,39 @@ def cli(args: list[str]) -> int:
     return 0
 
 
+def preparar_registro() -> None:
+    """Grava erros e falhas em %APPDATA%/GeradorServicosTID/logs.
+
+    No executável não há console: sem isto, mensagens de erro não têm para onde ir e uma falha
+    grave fecha o programa sem deixar pista.
+    """
+    import faulthandler
+    import threading
+    import traceback
+    from datetime import datetime
+    from gerador.config import pasta_app
+
+    pasta = pasta_app() / "logs"
+    pasta.mkdir(parents=True, exist_ok=True)
+    log = open(pasta / "gerador.log", "a", encoding="utf-8", buffering=1)
+    log.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} — início =====\n")
+    if sys.stdout is None:
+        sys.stdout = log
+    if sys.stderr is None:
+        sys.stderr = log
+    faulthandler.enable(file=open(pasta / "falhas.log", "a", encoding="utf-8"), all_threads=True)
+
+    def registrar(tipo, valor, tb, onde="thread principal"):
+        log.write(f"[{datetime.now():%H:%M:%S}] Erro não tratado ({onde}):\n")
+        log.write("".join(traceback.format_exception(tipo, valor, tb)))
+
+    sys.excepthook = registrar
+    threading.excepthook = lambda a: registrar(a.exc_type, a.exc_value, a.exc_traceback, f"thread {a.thread.name}")
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--cli":
         sys.exit(cli(sys.argv[2:]))
+    preparar_registro()
     from gerador.gui import main
     main()

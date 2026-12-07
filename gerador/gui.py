@@ -1666,13 +1666,21 @@ class Janela(QMainWindow):
         self.trab = Trabalhador(self.projeto, self.cfg)
         self.trab.moveToThread(self.thread)
         self.thread.started.connect(self.trab.rodar)
-        self.trab.aviso.connect(lambda *_: self.p_proj.mostrar(self.projeto, True))
-        self.trab.aviso.connect(self.p_proj.progresso)
+        # Atenção: só métodos de objetos da interface aqui. Uma lambda ligada a um sinal da thread
+        # de processamento roda NA thread de processamento, e mexer na tela fora da thread principal
+        # derruba o programa de forma aleatória.
+        self.trab.aviso.connect(self._ao_aviso)
         self.trab.terminou.connect(self._fim)
         self.p_proj.mostrar(self.projeto, True)
         self.p_proj.progresso("Iniciando…", -1)
         self.paginas.setCurrentWidget(self.p_proj)
         self.thread.start()
+
+    def _ao_aviso(self, msg: str, frac: float):
+        """Progresso vindo da thread de processamento (entregue na thread da interface)."""
+        if self.projeto is not None:
+            self.p_proj.mostrar(self.projeto, True)
+        self.p_proj.progresso(msg, frac)
 
     def _pausar(self):
         if self.trab:

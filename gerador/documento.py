@@ -254,8 +254,26 @@ def _mmss(t: float) -> str:
     return f"{int(t // 60)}:{int(t % 60):02d}"
 
 
+# Seções que um modelo de documento pode incluir (a capa com a identificação sai sempre).
+SECOES = (("contexto", "Contexto e objetivo"), ("caminho", "Caminho no sistema"),
+          ("regras", "Regras de negócio"), ("decisoes", "Decisões registradas"),
+          ("criterios", "Critérios de aceite"), ("testes", "Casos de teste"),
+          ("pendencias", "Pontos em aberto"))
+TODAS = tuple(k for k, _ in SECOES)
+
+
+def nome_arquivo(titulo: str, modelo: str = "", secoes: list | tuple | None = None) -> str:
+    """Documento completo mantém o nome de sempre; os parciais levam o nome do modelo."""
+    parcial = secoes is not None and set(secoes) != set(TODAS)
+    def limpo(t: str) -> str:
+        return "".join(ch for ch in t if ch not in '<>:"/\\|?*')
+    base = limpo(f"Especificacao - {titulo}")[:100]
+    return base + (limpo(f" - {modelo or 'Personalizado'}")[:40] if parcial else "") + ".docx"
+
+
 def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, destino: Path,
-          avisos: list | None = None) -> Path:
+          avisos: list | None = None, secoes: list | tuple | None = None, modelo: str = "") -> Path:
+    incluir = set(TODAS if secoes is None else secoes)
     pasta_figuras.mkdir(parents=True, exist_ok=True)
     tempos = {t["arquivo"]: t["tempo"] for t in info_video.get("telas", [])}
     doc = _Doc()
@@ -270,6 +288,11 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
     r = p.add_run(an["titulo"])
     r.font.size = Pt(13); r.font.color.rgb = _RGB(marca.TEXTO)
     p.paragraph_format.space_after = Pt(12)
+    if incluir != set(TODAS) and modelo:
+        p = d.add_paragraph()
+        r = p.add_run(f"Documento resumido — modelo {modelo}: "
+                      + ", ".join(rot for k, rot in SECOES if k in incluir))
+        r.italic = True; r.font.size = Pt(9); r.font.color.rgb = _RGB(marca.CINZA)
     pend = an.get("perguntas") or []
     doc.tabela(["Item", "Informação"], [
         ["Módulo", an["modulo"]],
@@ -297,15 +320,17 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
         d.add_heading(f"{n}. {titulo}", 1)
 
     # ---- contexto
-    secao("Contexto e objetivo")
-    d.add_paragraph(an["contexto"])
-    doc.tabela(["Situação atual", "Situação desejada"],
-               [[an["situacao_atual"], an["situacao_desejada"]]], [8.5, 8.5])
+    if "contexto" in incluir:
+        secao("Contexto e objetivo")
+        d.add_paragraph(an["contexto"])
+        doc.tabela(["Situação atual", "Situação desejada"],
+                   [[an["situacao_atual"], an["situacao_desejada"]]], [8.5, 8.5])
 
     # ---- caminho
-    secao("Caminho no sistema")
+    if "caminho" in incluir:
+        secao("Caminho no sistema")
     nfig = 0
-    for i, passo in enumerate(an["passos"], 1):
+    for i, passo in enumerate(an["passos"] if "caminho" in incluir else [], 1):
         p = d.add_paragraph()
         r = p.add_run(f"Passo {i} — "); r.bold = True; r.font.color.rgb = _RGB(marca.VERMELHO)
         p.add_run(passo["texto"])
@@ -321,21 +346,23 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
             doc.figura(arq, f"Figura {nfig} – {fig['legenda']}{sufixo}")
 
     # ---- regras
-    secao("Regras de negócio")
-    doc.tabela(["ID", "Regra"], [[r["id"], r["texto"]] for r in an["regras"]], [2, 15])
-    if an.get("mensagem_sugerida"):
+    if "regras" in incluir:
+        secao("Regras de negócio")
+        doc.tabela(["ID", "Regra"], [[r["id"], r["texto"]] for r in an["regras"]], [2, 15])
+    if "regras" in incluir and an.get("mensagem_sugerida"):
         p = d.add_paragraph()
         r = p.add_run("Mensagem sugerida: "); r.bold = True
         r = p.add_run(f"\"{an['mensagem_sugerida']}\""); r.italic = True
 
     # ---- decisões
-    if an.get("decisoes"):
+    if "decisoes" in incluir and an.get("decisoes"):
         secao("Decisões registradas com o solicitante")
         doc.tabela(["Pergunta", "Decisão"], [[x["pergunta"], x["resposta"]] for x in an["decisoes"]], [8, 9])
 
     # ---- critérios
-    secao("Critérios de aceite")
-    for c in an["criterios"]:
+    if "criterios" in incluir:
+        secao("Critérios de aceite")
+    for c in an["criterios"] if "criterios" in incluir else []:
         p = d.add_paragraph()
         p.paragraph_format.keep_with_next = True
         r = p.add_run(f"{c['id']} – {c['titulo']}"); r.bold = True
@@ -343,19 +370,21 @@ def gerar(an: dict, pasta_telas: Path, pasta_figuras: Path, info_video: dict, de
                    for l in c["linhas"]])
 
     # ---- casos de teste
-    secao("Casos de teste")
-    if an.get("precondicao_testes"):
+    if "testes" in incluir:
+        secao("Casos de teste")
+    if "testes" in incluir and an.get("precondicao_testes"):
         p = d.add_paragraph()
         r = p.add_run("Pré-condição geral: "); r.bold = True
         p.add_run(an["precondicao_testes"])
-    doc.tabela(["ID", "Cenário", "Passos", "Resultado esperado", "Ref.", "OK?"],
-               [[c["id"], c["cenario"],
-                 "\n".join(f"{k}. {s}" for k, s in enumerate(c["passos"], 1)),
-                 c["resultado"], c["referencia"], "☐"] for c in an["casos_teste"]],
-               [1.3, 3.0, 5.3, 4.8, 1.4, 1.2])
+    if "testes" in incluir:
+        doc.tabela(["ID", "Cenário", "Passos", "Resultado esperado", "Ref.", "OK?"],
+                   [[c["id"], c["cenario"],
+                     "\n".join(f"{k}. {s}" for k, s in enumerate(c["passos"], 1)),
+                     c["resultado"], c["referencia"], "☐"] for c in an["casos_teste"]],
+                   [1.3, 3.0, 5.3, 4.8, 1.4, 1.2])
 
     # ---- pendências
-    if pend:
+    if "pendencias" in incluir and pend:
         secao("Pontos em aberto")
         for q in pend:
             p = d.add_paragraph(style="List Bullet")

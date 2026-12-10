@@ -25,6 +25,21 @@ class Config:
     timeout_ia_min: int = 20
     tema: str = "claro"                     # claro | escuro
     chamado_sugestoes: bool = False         # última escolha de "Sugestões da IA" para chamados
+    # Modelos de documento Word (conjuntos de seções) e o padrão deste computador
+    modelos_documento: list = field(default_factory=lambda: [
+        {"nome": "Desenvolvimento", "secoes": ["contexto", "caminho", "regras", "decisoes",
+                                                "criterios", "testes", "pendencias"]},
+        {"nome": "Solicitações", "secoes": ["contexto", "caminho"]},
+        {"nome": "Testes", "secoes": ["caminho", "criterios", "testes"]},
+    ])
+    modelo_padrao: str = "Desenvolvimento"
+
+    def modelo(self, nome: str | None = None) -> dict:
+        """O modelo pelo nome (ou o padrão deste computador); se não existir, o primeiro."""
+        nome = nome or self.modelo_padrao
+        return next((m for m in self.modelos_documento if m["nome"] == nome),
+                    self.modelos_documento[0] if self.modelos_documento else
+                    {"nome": "Desenvolvimento", "secoes": None})
     # API da Anthropic (cobrança por uso)
     api_chave: str = ""                     # criptografada (ver gerador/segredo.py)
     api_qualidade: str = "maxima"           # economico (Haiku 5.5) | maxima (Opus 5.5)

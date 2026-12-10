@@ -697,3 +697,75 @@ def test_progresso_atualiza_a_tela_so_na_thread_principal(tmp_path, video_sintet
     assert not w._rodando() and threads
     assert all(t is principal for t in threads)
     w.close()
+
+
+# ---------------------------------------------------------------- Word por partes
+def _titulos_secoes(d):
+    import re
+    return [p.text for p in d.paragraphs if re.match(r"^\d+\. ", p.text)]
+
+
+def test_documento_parcial_so_com_as_secoes_do_modelo(tmp_path):
+    an = json.loads((FIX / "ia" / "analise_final.json").read_text(encoding="utf-8"))
+    info = json.loads((FIX / "video.json").read_text(encoding="utf-8"))
+    sol = Document(documento.gerar(an, FIX / "telas", tmp_path / "fig", info, tmp_path / "sol.docx",
+                                   secoes=["contexto", "caminho"], modelo="Solicitações"))
+    assert _titulos_secoes(sol) == ["1. Contexto e objetivo", "2. Caminho no sistema"]
+    assert len(sol.tables) >= 2                       # identificação + situação atual/desejada
+    assert len(sol.inline_shapes) == sum(1 for p in an["passos"] if p["figura"])   # todas as figuras do caminho
+    tst = Document(documento.gerar(an, FIX / "telas", tmp_path / "fig", info, tmp_path / "tst.docx",
+                                   secoes=["caminho", "criterios", "testes"], modelo="Testes"))
+    assert _titulos_secoes(tst) == ["1. Caminho no sistema", "2. Critérios de aceite", "3. Casos de teste"]
+    so_testes = Document(documento.gerar(an, FIX / "telas", tmp_path / "fig", info, tmp_path / "t.docx",
+                                         secoes=["testes"]))
+    assert _titulos_secoes(so_testes) == ["1. Casos de teste"] and len(so_testes.inline_shapes) == 0
+    texto = "\n".join(p.text for p in so_testes.paragraphs)
+    assert an["titulo"] in texto and "Regras de negócio" not in texto
+
+
+def test_nome_do_arquivo_por_modelo():
+    assert documento.nome_arquivo("Frete: ajuste") == "Especificacao - Frete ajuste.docx"
+    assert documento.nome_arquivo("X", "Desenvolvimento", list(documento.TODAS)) == "Especificacao - X.docx"
+    assert documento.nome_arquivo("X", "Solicitações", ["contexto"]) == "Especificacao - X - Solicitações.docx"
+    assert documento.nome_arquivo("X", "", ["contexto"]) == "Especificacao - X - Personalizado.docx"
+
+
+def test_modelo_padrao_do_computador_e_varios_modelos(servico_pronto, tmp_path, monkeypatch):
+    p, cfg, ia = servico_pronto
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    cfg.modelo_padrao = "Solicitações"; cfg.salvar()
+    assert Config.carregar().modelo()["secoes"] == ["contexto", "caminho"]
+    Pipeline(p, cfg).gerar_documento()
+    p = Projeto.abrir(p.pasta)
+    assert p.dados["documento"].endswith(" - Solicitações.docx")
+    assert _titulos_secoes(Document(p.pasta / p.dados["documento"])) == \
+        ["1. Contexto e objetivo", "2. Caminho no sistema"]
+    chamadas = len(ia.chamadas)
+    arqs = Pipeline(p, cfg).gerar_word([cfg.modelo("Testes"), cfg.modelo("Desenvolvimento")])
+    assert len(ia.chamadas) == chamadas                # sem chamar a IA de novo
+    assert [a.name.endswith(" - Testes.docx") for a in arqs] == [True, False]
+    assert all(a.exists() for a in arqs)
+    assert cfg.modelo("Não existe")["nome"] == cfg.modelos_documento[0]["nome"]
+
+
+def test_dialogos_de_modelos_e_gerar_word(servico_pronto, tmp_path, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from PySide6.QtWidgets import QApplication
+    from gerador import gui
+    QApplication.instance() or QApplication([])
+    p, cfg, ia = servico_pronto
+    dm = gui.DialogoModelos(cfg.modelos_documento)
+    dm._novo(); dm.nome.setText("Comercial"); dm._renomear("Comercial")
+    dm.caixas["regras"].setChecked(True)
+    assert dm.modelos[-1] == {"nome": "Comercial", "secoes": ["contexto", "caminho", "regras"]}
+    assert cfg.modelos_documento[-1]["nome"] != "Comercial"      # edita uma cópia
+    dg = gui.DialogoGerarWord(p, cfg)
+    assert [m["nome"] for m in dg.escolhidos()] == [cfg.modelo_padrao]
+    dg.marcados["Testes"][0].setChecked(True)
+    dg.personal.setChecked(True)
+    dg._gerar()
+    nomes = sorted(a.name for a in (p.pasta / "saida").glob("*.docx"))
+    assert any(n.endswith(" - Testes.docx") for n in nomes)
+    assert any(n.endswith(" - Personalizado.docx") for n in nomes)

@@ -232,6 +232,11 @@ QListWidget#servicos {{ background: transparent; border: none; outline: none; }}
 QListWidget#servicos::item {{ border-radius: 10px; margin: 1px 0; padding: 0; }}
 QListWidget#servicos::item:hover {{ background: {t['superficie2']}; }}
 QListWidget#servicos::item:selected {{ background: {t['selecao']}; }}
+QListWidget#modelos {{ background: {t['superficie']}; border: 1px solid {t['borda_forte']}; border-radius: 8px;
+    padding: 4px; outline: none; }}
+QListWidget#modelos::item {{ border-radius: 6px; padding: 7px 8px; color: {t['texto']}; }}
+QListWidget#modelos::item:hover {{ background: {t['superficie2']}; }}
+QListWidget#modelos::item:selected {{ background: {t['selecao']}; color: {t['texto']}; }}
 
 /* progresso */
 QProgressBar {{ background: {t['superficie2']}; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }}

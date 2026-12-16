@@ -48,7 +48,21 @@ Na tela de resultado, **Refazer análise…** abre uma janela para passar instru
 - Cada refação gera uma **nova versão** (v1, v2…), com o seu próprio Word e as instruções usadas, guardada em `versoes/`. A tela mostra **o que mudou** e permite abrir ou **voltar a usar** qualquer versão.
 - A fidelidade ao chamado e ao documento continua valendo, e a abertura escrita na fonte segue literal, a não ser que a instrução fale da abertura.
 
-### Salvar e continuar depois
+### Word por partes (modelos por setor)
+
+Nem todo setor precisa do documento inteiro. Em **Configurações › Documento Word** ficam os modelos, cada um com as seções que entram no Word:
+
+| Modelo | Seções |
+|---|---|
+| Desenvolvimento | documento completo (padrão) |
+| Solicitações | Contexto e objetivo, Caminho no sistema |
+| Testes | Caminho no sistema, Critérios de aceite, Casos de teste |
+
+- Os modelos podem ser editados, criados e excluídos em **Editar modelos…**.
+- O **modelo padrão deste computador** é aplicado automaticamente quando a análise termina. Assim, a equipe de solicitações recebe só as partes dela.
+- Na tela de resultado, **Gerar Word…** gera o documento com um ou mais modelos de uma vez (um arquivo por modelo, como `… - Solicitações.docx`) ou com seções avulsas. Funciona também em serviços já gerados e **não chama a IA** de novo.
+- O documento parcial mantém a capa com o logo e a identificação do serviço, e as seções são renumeradas sem buracos.
+
 
 Cada serviço fica em uma pasta própria (padrão: `Documentos\Servicos TID`). Ao terminar, cada etapa grava o seu resultado em `projeto.json`. Se o programa for fechado, pausado ou der erro, basta abrir o serviço na lista e clicar em **Continuar**: o que já foi feito não é refeito. Na tela de perguntas existe **Salvar e continuar depois**. **Refazer a partir de…** permite repetir uma etapa.
 

@@ -1,4 +1,5 @@
 """Interface gráfica (PySide6): visual clean, com tema claro e escuro."""
+import logging
 import sys
 import tempfile
 import traceback
@@ -9,7 +10,7 @@ from PySide6.QtCore import (QEasingCurve, QObject, QPropertyAnimation, QRectF, Q
                             QTimer, QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QButtonGroup, QCheckBox, QRadioButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__, chamado, download, fonte_documento, marca, tema, video
 from .config import Config
-from .documento import texto_abertura
+from .documento import SECOES, texto_abertura
 from .ia import ErroIA, criar_provedor
 from .ia.claude_local import ClaudeNaoEncontrado
 from .pipeline import Interrompido, Pipeline
@@ -986,6 +987,7 @@ class PaginaResultado(Pagina):
     abrir_doc = Signal()
     abrir_pasta = Signal()
     excluir = Signal()
+    gerar_word = Signal()
 
     def __init__(self):
         super().__init__()
@@ -1029,7 +1031,8 @@ class PaginaResultado(Pagina):
         self.nome_doc = rotulo("", "suave", True); tv.addWidget(self.nome_doc)
         h.addLayout(tv, 1)
         acoes = QVBoxLayout(); acoes.setSpacing(0)
-        b = botao("Gerar o Word novamente", "documento", "fantasma"); b.clicked.connect(lambda: self.refazer.emit("documento"))
+        b = botao("Gerar Word…", "documento", "fantasma"); b.clicked.connect(self.gerar_word)
+        b.setToolTip("Gera o Word completo ou só as partes de um modelo (Solicitações, Testes…), sem chamar a IA.")
         acoes.addWidget(b, 0, Qt.AlignRight)
         self.bt_perg = botao("Revisar respostas", "salvar", "fantasma")
         self.bt_perg.clicked.connect(lambda: self.refazer.emit("respondido"))
@@ -1270,6 +1273,22 @@ class DialogoConfig(QDialog):
         self.ffmpeg = QLineEdit(cfg.caminho_ffmpeg); self.ffmpeg.setPlaceholderText("automático")
         f.addRow("Executável do ffmpeg:", self.ffmpeg)
         v.addLayout(f)
+
+        # ---------------------------------------------------------- documento
+        v.addSpacing(8)
+        v.addWidget(rotulo("Documento Word", "titulo_cartao"))
+        v.addWidget(rotulo("Cada modelo escolhe as seções do Word. O modelo padrão é aplicado ao terminar a "
+                           "análise; os outros podem ser gerados depois, no botão \"Gerar Word…\".", "suave", True))
+        self.modelos = [dict(m, secoes=list(m.get("secoes") or [])) for m in cfg.modelos_documento]
+        self.modelo_padrao = QComboBox()
+        self.modelo_padrao.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.modelo_padrao.setMinimumContentsLength(16)
+        bm = botao("Editar modelos…", "ajustes", tam=14); bm.clicked.connect(self._editar_modelos)
+        h = QHBoxLayout(); h.addWidget(self.modelo_padrao, 1); h.addWidget(bm)
+        f2 = QFormLayout(); f2.setVerticalSpacing(10); f2.setHorizontalSpacing(16)
+        f2.addRow("Modelo padrão deste computador:", h)
+        v.addLayout(f2)
+        self._preencher_modelos(cfg.modelo_padrao)
         v.addStretch()
         raiz.addWidget(pagina_rolavel(conteudo), 1)
 
@@ -1278,6 +1297,20 @@ class DialogoConfig(QDialog):
         bs = botao("Salvar", None, "primario"); bs.clicked.connect(self._ok)
         rod.addWidget(bc); rod.addWidget(bs)
         raiz.addLayout(rod)
+
+    def _preencher_modelos(self, atual: str):
+        self.modelo_padrao.clear()
+        for m in self.modelos:
+            self.modelo_padrao.addItem(m["nome"], m["nome"])
+            self.modelo_padrao.setItemData(self.modelo_padrao.count() - 1, resumo_secoes(m["secoes"]), Qt.ToolTipRole)
+        self.modelo_padrao.setCurrentIndex(max(0, self.modelo_padrao.findData(atual)))
+
+    def _editar_modelos(self):
+        dlg = DialogoModelos(self.modelos, self)
+        if dlg.exec():
+            atual = self.modelo_padrao.currentData()
+            self.modelos = dlg.modelos
+            self._preencher_modelos(atual)
 
     def _escolher_pasta(self):
         d = QFileDialog.getExistingDirectory(self, "Pasta dos serviços", self.pasta.text())
@@ -1306,6 +1339,8 @@ class DialogoConfig(QDialog):
         cfg.modelo_whisper = self.whisper.currentData()
         cfg.timeout_ia_min = self.timeout.value()
         cfg.caminho_ffmpeg = self.ffmpeg.text().strip()
+        cfg.modelos_documento = [dict(m) for m in self.modelos]
+        cfg.modelo_padrao = self.modelo_padrao.currentData() or (self.modelos[0]["nome"] if self.modelos else "")
 
     def _validar(self) -> str:
         from . import segredo
@@ -1351,6 +1386,194 @@ class DialogoConfig(QDialog):
         self._aplicar(self.cfg)
         self.cfg.salvar()
         self.accept()
+
+
+def resumo_secoes(secoes) -> str:
+    nomes = dict(SECOES)
+    if set(secoes or []) >= set(nomes):
+        return "documento completo"
+    return ", ".join(nomes[k] for k, _ in SECOES if k in (secoes or []))
+
+
+class DialogoModelos(QDialog):
+    """Cria, renomeia e exclui modelos de documento e escolhe as seções de cada um."""
+
+    def __init__(self, modelos: list[dict], pai=None):
+        super().__init__(pai)
+        self.modelos = [dict(m, secoes=list(m.get("secoes") or [])) for m in modelos]
+        self.setWindowTitle("Modelos de documento")
+        self.setMinimumSize(620, 460)
+        raiz = QVBoxLayout(self); raiz.setContentsMargins(0, 0, 0, 0)
+        conteudo = QWidget(); conteudo.setObjectName("dialogo")
+        v = QVBoxLayout(conteudo); v.setContentsMargins(28, 24, 28, 12); v.setSpacing(10)
+        v.addWidget(rotulo("Modelos de documento", "titulo_cartao"))
+        v.addWidget(rotulo("A capa com a identificação do serviço sai sempre. As seções são numeradas na ordem, "
+                           "sem buracos.", "suave", True))
+        h = QHBoxLayout(); h.setSpacing(16)
+        esq = QVBoxLayout()
+        self.lista = QListWidget(); self.lista.setObjectName("modelos"); self.lista.setMinimumWidth(190)
+        self.lista.currentRowChanged.connect(self._selecionar)
+        esq.addWidget(self.lista, 1)
+        bh = QHBoxLayout()
+        b = botao("Novo", "mais", tam=13); b.clicked.connect(self._novo); bh.addWidget(b)
+        self.bt_excluir = botao("Excluir", "lixeira", tam=13); self.bt_excluir.clicked.connect(self._excluir)
+        bh.addWidget(self.bt_excluir); bh.addStretch()
+        esq.addLayout(bh)
+        h.addLayout(esq)
+        dir_ = QVBoxLayout(); dir_.setSpacing(8)
+        dir_.addWidget(rotulo("Nome do modelo", "suave"))
+        self.nome = QLineEdit(); self.nome.setMaxLength(40); self.nome.textEdited.connect(self._renomear)
+        dir_.addWidget(self.nome)
+        dir_.addSpacing(4)
+        dir_.addWidget(rotulo("Seções", "suave"))
+        self.caixas = {}
+        for chave, rot in SECOES:
+            cb = QCheckBox(rot); cb.toggled.connect(self._marcar); self.caixas[chave] = cb
+            dir_.addWidget(cb)
+        dir_.addStretch()
+        h.addLayout(dir_, 1)
+        v.addLayout(h, 1)
+        raiz.addWidget(conteudo, 1)
+        rod = QHBoxLayout(); rod.setContentsMargins(28, 10, 28, 20); rod.addStretch()
+        bc = botao("Cancelar"); bc.clicked.connect(self.reject)
+        bo = botao("Salvar modelos", None, "primario"); bo.clicked.connect(self._ok)
+        rod.addWidget(bc); rod.addWidget(bo)
+        raiz.addLayout(rod)
+        self._carregando = False
+        for m in self.modelos:
+            self.lista.addItem(m["nome"])
+        self.lista.setCurrentRow(0 if self.modelos else -1)
+
+    def _atual(self) -> dict | None:
+        i = self.lista.currentRow()
+        return self.modelos[i] if 0 <= i < len(self.modelos) else None
+
+    def _selecionar(self, _i: int):
+        m = self._atual()
+        self._carregando = True
+        self.nome.setEnabled(bool(m)); self.nome.setText(m["nome"] if m else "")
+        for chave, cb in self.caixas.items():
+            cb.setEnabled(bool(m)); cb.setChecked(bool(m) and chave in m["secoes"])
+        self.bt_excluir.setEnabled(len(self.modelos) > 1)
+        self._carregando = False
+
+    def _renomear(self, texto: str):
+        m = self._atual()
+        if m:
+            m["nome"] = texto.strip()
+            self.lista.currentItem().setText(texto.strip() or "(sem nome)")
+
+    def _marcar(self):
+        m = self._atual()
+        if m and not self._carregando:
+            m["secoes"] = [k for k, _ in SECOES if self.caixas[k].isChecked()]
+
+    def _novo(self):
+        n, nome = 1, "Novo modelo"
+        while any(m["nome"] == nome for m in self.modelos):
+            n += 1; nome = f"Novo modelo {n}"
+        self.modelos.append({"nome": nome, "secoes": ["contexto", "caminho"]})
+        self.lista.addItem(nome); self.lista.setCurrentRow(len(self.modelos) - 1)
+        self.nome.setFocus(); self.nome.selectAll()
+
+    def _excluir(self):
+        i = self.lista.currentRow()
+        if len(self.modelos) > 1 and 0 <= i < len(self.modelos):
+            self.modelos.pop(i); self.lista.takeItem(i)
+            self.lista.setCurrentRow(min(i, len(self.modelos) - 1))
+
+    def _ok(self):
+        nomes = [m["nome"] for m in self.modelos]
+        if any(not n for n in nomes):
+            QMessageBox.warning(self, "Modelos de documento", "Dê um nome a todos os modelos."); return
+        if len(set(n.lower() for n in nomes)) != len(nomes):
+            QMessageBox.warning(self, "Modelos de documento", "Há dois modelos com o mesmo nome."); return
+        vazio = next((m["nome"] for m in self.modelos if not m["secoes"]), None)
+        if vazio:
+            QMessageBox.warning(self, "Modelos de documento", f"Marque ao menos uma seção no modelo \"{vazio}\".")
+            return
+        self.accept()
+
+
+class DialogoGerarWord(QDialog):
+    """Gera o Word de um serviço já analisado com um ou mais modelos (um arquivo por modelo)."""
+
+    def __init__(self, projeto: Projeto, cfg: Config, pai=None):
+        super().__init__(pai)
+        self.projeto, self.cfg = projeto, cfg
+        self.setWindowTitle("Gerar Word")
+        self.setMinimumSize(560, 560)
+        raiz = QVBoxLayout(self); raiz.setContentsMargins(0, 0, 0, 0)
+        conteudo = QWidget(); conteudo.setObjectName("dialogo")
+        v = QVBoxLayout(conteudo); v.setContentsMargins(28, 24, 28, 12); v.setSpacing(8)
+        v.addWidget(rotulo("Gerar Word", "titulo_cartao"))
+        v.addWidget(rotulo("Escolha um ou mais modelos. Cada um vira um arquivo na pasta do serviço. "
+                           "A IA não é chamada de novo.", "suave", True))
+        self.marcados = {}
+        for m in cfg.modelos_documento:
+            cb = QCheckBox(f"{m['nome']}  —  {resumo_secoes(m.get('secoes'))}")
+            cb.setChecked(m["nome"] == cfg.modelo_padrao)
+            self.marcados[m["nome"]] = (cb, m); v.addWidget(cb)
+        v.addSpacing(6)
+        self.personal = QCheckBox("Seções avulsas (escolher agora)"); v.addWidget(self.personal)
+        self.box_secoes = QWidget(); bv = QVBoxLayout(self.box_secoes); bv.setContentsMargins(28, 0, 0, 0)
+        self.caixas = {}
+        for chave, rot in SECOES:
+            cb = QCheckBox(rot); cb.setChecked(chave in ("contexto", "caminho"))
+            self.caixas[chave] = cb; bv.addWidget(cb)
+        self.box_secoes.setVisible(False); self.personal.toggled.connect(self.box_secoes.setVisible)
+        v.addWidget(self.box_secoes)
+        v.addSpacing(6)
+        self.resultado = QVBoxLayout(); self.resultado.setSpacing(6)
+        v.addLayout(self.resultado)
+        v.addStretch()
+        raiz.addWidget(pagina_rolavel(conteudo), 1)
+        rod = QHBoxLayout(); rod.setContentsMargins(28, 10, 28, 20)
+        bp = botao("Abrir pasta", "pasta"); bp.clicked.connect(lambda: abrir_arquivo(projeto.pasta / "saida"))
+        rod.addWidget(bp); rod.addStretch()
+        bc = botao("Fechar"); bc.clicked.connect(self.accept)
+        bg = botao("Gerar", "documento", "primario", 15); bg.clicked.connect(self._gerar)
+        rod.addWidget(bc); rod.addWidget(bg)
+        raiz.addLayout(rod)
+
+    def escolhidos(self) -> list[dict]:
+        modelos = [m for cb, m in self.marcados.values() if cb.isChecked()]
+        if self.personal.isChecked():
+            secoes = [k for k, _ in SECOES if self.caixas[k].isChecked()]
+            if secoes:
+                modelos.append({"nome": "Personalizado", "secoes": secoes})
+        return modelos
+
+    def _gerar(self):
+        modelos = self.escolhidos()
+        if not modelos:
+            QMessageBox.warning(self, "Gerar Word", "Marque ao menos um modelo ou uma seção."); return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            arquivos = Pipeline(self.projeto, self.cfg).gerar_word(modelos)
+        except PermissionError as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Gerar Word", f"Não foi possível gravar o arquivo. Se ele estiver aberto no "
+                                f"Word, feche e tente de novo.\n\n{e.filename or e}")
+            return
+        except Exception as e:  # noqa: BLE001 - mostra qualquer falha sem fechar o programa
+            QApplication.restoreOverrideCursor()
+            logging.getLogger(__name__).exception("Falha ao gerar o Word")
+            QMessageBox.critical(self, "Gerar Word", f"Não foi possível gerar o Word: {e}")
+            return
+        QApplication.restoreOverrideCursor()
+        while self.resultado.count():
+            w = self.resultado.takeAt(0).widget()
+            if w:
+                w.hide(); w.setParent(None); w.deleteLater()
+        t = rotulo(f"{len(arquivos)} arquivo(s) gerado(s):", "suave"); self.resultado.addWidget(t)
+        for arq in arquivos:
+            f, fv = cartao("cartao_suave", 10)
+            h = QHBoxLayout(); n = rotulo(arq.name, quebra=True); n.setTextFormat(Qt.PlainText)
+            n.setStyleSheet("background:transparent"); h.addWidget(n, 1)
+            b = botao("Abrir", "documento", "fantasma"); b.clicked.connect(lambda _=False, a=arq: abrir_arquivo(a))
+            h.addWidget(b); fv.addLayout(h)
+            self.resultado.addWidget(f)
 
 
 class DialogoRefazer(QDialog):
@@ -1495,6 +1718,7 @@ class Janela(QMainWindow):
         self.p_res.abrir_pasta.connect(lambda: abrir_arquivo(self.projeto.pasta))
         self.p_res.excluir.connect(lambda: self._excluir())
         self.p_res.refazer_analise.connect(self._refazer_analise)
+        self.p_res.gerar_word.connect(self._gerar_word)
         self.p_res.abrir_versao.connect(self._abrir_versao)
         self.p_res.usar_versao.connect(self._usar_versao)
         for p in (self.p_vazia, self.p_novo, self.p_proj, self.p_perg, self.p_res):
@@ -1724,6 +1948,11 @@ class Janela(QMainWindow):
             return
         self._carregar_lista(self.projeto.pasta)
         self._executar()
+
+    def _gerar_word(self):
+        if self.projeto:
+            DialogoGerarWord(self.projeto, self.cfg, self).exec()
+            self._carregar_lista(self.projeto.pasta)
 
     def _abrir_versao(self, n: int):
         v = next((v for v in self.projeto.versoes if v["n"] == n), None)

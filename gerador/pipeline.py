@@ -242,15 +242,29 @@ class Pipeline:
         an = self.p.ler_json("ia/analise_final.json")
         saida = self.p.sub("saida")
         (saida / "abertura.txt").write_text(documento.texto_abertura(an["abertura"]), encoding="utf-8")
-        nome = "".join(ch for ch in f"Especificacao - {an['titulo']}" if ch not in '<>:"/\\|?*')[:100]
-        avisos: list[str] = []
-        arq = documento.gerar(an, self.p.pasta / "telas", self.p.pasta / "figuras",
-                              self.p.ler_json("video.json"), saida / f"{nome}.docx", avisos)
-        for a in avisos:
-            self.p.registrar(f"Aviso: {a}")
+        modelo = self.cfg.modelo()                 # modelo padrão deste computador
+        arq = self.gerar_word([modelo], an)[0]
         self.p.dados["documento"] = str(arq.relative_to(self.p.pasta))
         self._versionar(an)
         self.p.concluir("documento")
+
+    def gerar_word(self, modelos: list[dict], an: dict | None = None) -> list[Path]:
+        """Gera um Word por modelo ({"nome", "secoes"}) a partir da análise atual, sem chamar a IA."""
+        an = an or self.p.ler_json("ia/analise_final.json")
+        saida = self.p.sub("saida")
+        arquivos = []
+        for m in modelos:
+            secoes = m.get("secoes")
+            avisos: list[str] = []
+            arq = documento.gerar(an, self.p.pasta / "telas", self.p.pasta / "figuras",
+                                  self.p.ler_json("video.json"),
+                                  saida / documento.nome_arquivo(an["titulo"], m.get("nome", ""), secoes),
+                                  avisos, secoes, m.get("nome", ""))
+            for a in avisos:
+                self.p.registrar(f"Aviso: {a}")
+            self.p.registrar(f"Word gerado ({m.get('nome') or 'personalizado'}): {arq.name}")
+            arquivos.append(arq)
+        return arquivos
 
     def _versionar(self, an: dict):
         """Cada refação vira uma nova versão; gerar o Word de novo só atualiza a versão atual."""
